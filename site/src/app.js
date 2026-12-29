@@ -64,9 +64,6 @@ if ($('.hero')) {
   }
   show(picks[0]); new ResizeObserver(fit).observe(hero)
 
-  // ---- the film
-  const reel = $('#reel'), screen = $('.screen'); $('#bigplay').addEventListener('click', () => { reel.controls = true; reel.play() }); reel.addEventListener('play', () => { screen.classList.add('playing'); stopAll() }); reel.addEventListener('ended', () => { screen.classList.remove('playing'); reel.controls = false; reel.load() })
-
   // ---- radio chips
   const chips = (box, fn) => { const l = [...box.querySelectorAll('[role=radio]')]; const set = b => { l.forEach(q => { q.setAttribute('aria-checked', q === b); q.tabIndex = q === b ? 0 : -1 }); fn(+b.dataset.id, b) }; l.forEach((b, i) => { b.tabIndex = i ? -1 : 0; b.addEventListener('click', () => set(b)); b.addEventListener('keydown', e => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { e.preventDefault(); const n = l[(i + d + l.length) % l.length]; n.focus(); set(n) } }) }) }
   const busy = (b, on) => b.setAttribute('aria-busy', on)
