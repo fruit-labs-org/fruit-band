@@ -1,0 +1,409 @@
+/// The song and everything that can be done to it. Nothing here knows about windows or sound cards.
+namespace studio
+
+pub const BEAT: u32 = 480
+pub const BAR: u32 = 1920
+pub const MAX_TRACKS: u64 = 16
+
+@derive(Copy, std.Json)
+pub struct Note { at: u32, dur: u32, key: u32, vel: u32 }
+
+/// A block on a track: notes, or a stretch of a microphone recording (`count` samples from `first`).
+/// It shows `len` ticks starting `skip` ticks into its content, and plays `loops` times.
+@derive(std.Json)
+pub struct Region { id: u32, at: u32, len: u32, loops: u32, skip: u32, name: str, notes: Vec<Note>, first: u32, count: u32
+    /// Recordings only: fades in ticks, and loudness, 1 being as recorded.
+    rise: u32 = 0, fall: u32 = 0, gain: f64 = 1.0 }
+
+/// A point of a track's volume line: 1 leaves the fader alone.
+@derive(Copy, std.Json)
+pub struct Dot { at: u32, v: f64 }
+
+/// `id` is the track's place in the engine: 1 to 8, then 12 to 19.
+@derive(std.Json)
+pub struct Track { id: u32, name: str, inst: u32, mic: bool, vol: f64, pan: f64, room: f64, muted: bool, solo: bool, regions: Vec<Region>
+    /// Effects in the engine's order: gate, low cut, bass, mid, mid pitch, treble, even out, drive, chorus, echo.
+    fx: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    line: Vec<Dot> = []
+    /// Earlier recordings that newer ones replaced.
+    takes: Vec<Region> = [] }
+
+@derive(std.Json)
+pub struct Song {
+    name: str, bpm: u32, bars: u32, snap: u32, metro: bool, count_in: bool
+    cycle: bool, cycle_a: u32, cycle_b: u32
+    volume: f64, room: f64, root: u32, scale: u32, next: u32
+    tracks: Vec<Track>
+    echo_beats: f64 = 0.75, echo_again: f64 = 0.35
+    /// Extra loudness into the limiter, in decibels.
+    push: f64 = 0.0
+    swing: f64 = 0.0
+}
+
+pub fn Song.new() -> Song {
+    Song { name: "My song", bpm: 100, bars: 32, snap: 120, metro: true, count_in: true, cycle: false, cycle_a: 0, cycle_b: BAR * 4
+        volume: 0.8, room: 0.45, root: 0, scale: 0, next: 1, tracks: [] }
+}
+
+pub fn no_fx() -> Vec<f64> { [0.0, 0.0, 0.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
+
+pub fn Region.end(r: Region) -> u32 { r.at + r.len * r.loops }
+pub fn Region.sound(r: Region) -> bool { r.count > 0 }
+
+/// Bars needed for this many ticks.
+pub fn bars_of(ticks: u32) -> u32 { (ticks + BAR - 1) / BAR }
+
+/// Samples in a tick.
+pub fn per_tick(bpm: u32) -> f64 { 48000.0 * 60.0 / (bpm.to_f64() * 480.0) }
+
+pub fn Song.end(s: Song) -> u32 {
+    let e: u32 = 0
+    for t in s.tracks { for r in t.regions { e = std.num.max(e, r.end()) } }
+    e
+}
+/// Makes the song long enough for what is in it, with room to go on.
+pub fn Song.fit(mut s: Song) { s.bars = std.num.clamp(std.num.max(s.bars, bars_of(s.end()) + 4), 4, 999) }
+
+pub fn Song.track_ix(s: Song, id: u32) -> Option<u64> {
+    for i in 0..s.tracks.len() { if s.tracks[i].id == id { return .Some(i) } }
+    .None
+}
+/// Where a region is: its track and its place there.
+pub fn Song.find(s: Song, id: u32) -> Option<(u64, u64)> {
+    for i in 0..s.tracks.len() { for k in 0..s.tracks[i].regions.len() { if s.tracks[i].regions[k].id == id { return .Some((i, k)) } } }
+    .None
+}
+pub fn Song.free_id(s: Song) -> Option<u32> {
+    for id in 1u32..20u32 { if (id < 9 || id > 11) && s.track_ix(id).is_none() { return .Some(id) } }
+    .None
+}
+pub fn Song.add_track(mut s: Song, name: str, inst: u32, mic: bool) -> Option<u64> {
+    let .Some(id) = s.free_id() else { return .None }
+    s.tracks.push(Track { id: id, name: name.clone(), inst: inst, mic: mic, vol: 0.8, pan: 0.0, room: if mic { 0.0 } else { 0.5 }, muted: false, solo: false, regions: [] })
+    .Some(s.tracks.len() - 1)
+}
+pub fn Song.fresh(mut s: Song) -> u32 { s.next += 1; s.next }
+
+pub fn Song.silent(s: Song, i: u64) -> bool {
+    let solo = false
+    for t in s.tracks { if t.solo { solo = true } }
+    s.tracks[i].muted || (solo && !s.tracks[i].solo)
+}
+
+// ---- What the engine plays --------------------------------------------------------
+
+/// All notes on one line of time: start, length, key + track * 256, loudness.
+pub fn Song.flat_notes(s: Song) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for t in s.tracks { for r in t.regions {
+        if r.sound() { continue }
+        for l in 0u32..r.loops { for n in r.notes {
+            if n.at < r.skip || n.at >= r.skip + r.len { continue }
+            let at = n.at - r.skip
+            out.push(r.at + l * r.len + at)
+            out.push(std.num.min(n.dur, r.len - at))
+            out.push(n.key + t.id * 256)
+            out.push(n.vel)
+        } }
+    } }
+    out
+}
+/// Microphone pieces, eight numbers each: start in ticks, first sample, length in samples, track, fade in, fade out, loudness, 0.
+pub fn Song.flat_clips(s: Song) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let k = per_tick(s.bpm)
+    for t in s.tracks { for r in t.regions {
+        if !r.sound() { continue }
+        let skip = std.num.min((r.skip.to_f64() * k).to_u32(), r.count)
+        let n = std.num.min((r.len.to_f64() * k).to_u32(), r.count - skip)
+        for l in 0u32..r.loops {
+            out.push(r.at + l * r.len); out.push(r.first + skip); out.push(n); out.push(t.id)
+            out.push(if l == 0 { (r.rise.to_f64() * k).to_u32() } else { 0 }); out.push(if l + 1 == r.loops { (r.fall.to_f64() * k).to_u32() } else { 0 }); out.push((r.gain * 1000.0).to_u32()); out.push(0)
+        }
+    } }
+    out
+}
+
+/// Volume lines for the engine: ticks, track, thousandths.
+pub fn Song.flat_lines(s: Song) -> Vec<u32> {
+    let out: Vec<u32> = []
+    // The engine wants them by track number, and tracks can be dragged into another order.
+    for id in 0..32u32 { for t in s.tracks { if t.id == id { for d in t.line { if out.len() < 1536 { out.push(d.at); out.push(t.id); out.push((d.v * 1000.0).to_u32()) } } } } }
+    out
+}
+/// The volume line's value at a moment.
+pub fn Track.line_at(t: Track, at: u32) -> f64 {
+    let v = 1.0
+    for i in 0..t.line.len() {
+        let p = t.line[i]
+        if i == 0 { v = p.v }
+        if p.at <= at { v = p.v; if i + 1 < t.line.len() && t.line[i + 1].at > at { let q = t.line[i + 1]; v = p.v + (q.v - p.v) * (at - p.at).to_f64() / (q.at - p.at).to_f64() } }
+    }
+    v
+}
+/// Puts a point on a volume line, keeping the points in order. Returns its place.
+pub fn Track.dot(mut t: Track, at: u32, v: f64) -> u64 {
+    let k: u64 = 0
+    while k < t.line.len() && t.line[k].at < at { k += 1 }
+    let out: Vec<Dot> = t.line.slice(0, k)
+    out.push(Dot { at: at, v: std.f64.clamp(v, 0.0, 1.5) })
+    for i in k..t.line.len() { if t.line[i].at != at { out.push(t.line[i]) } }
+    t.line = move out
+    k
+}
+/// Before recording over a stretch: what was recorded there becomes an earlier take.
+pub fn Song.shelve(mut s: Song, track: u64, from: u32, to: u32) {
+    let old: Vec<Region> = []
+    for r in s.tracks[track].regions { if r.sound() && r.at < to && r.end() > from { old.push(r.clone()) } }
+    for r in move old { s.tracks[track].takes.push(move r) }
+    while s.tracks[track].takes.len() > 24 { s.tracks[track].takes = s.tracks[track].takes.slice(1, s.tracks[track].takes.len()) }
+}
+/// Takes recorded at about the same place as a region.
+pub fn Song.takes_of(s: Song, id: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(p) = s.find(id) else { return out }
+    let r = s.tracks[p.0].regions[p.1].clone()
+    for i in 0..s.tracks[p.0].takes.len() { let t = s.tracks[p.0].takes[i].clone(); if t.at < r.end() && t.end() > r.at { out.push(i) } }
+    out
+}
+/// Brings back an earlier take; the present one goes on the shelf.
+pub fn Song.swap_take(mut s: Song, id: u32, k: u64) -> u32 {
+    let .Some(p) = s.find(id) else { return id }
+    if k >= s.tracks[p.0].takes.len() { return id }
+    let new = s.tracks[p.0].takes[k].clone()
+    let rest: Vec<Region> = []
+    for i in 0..s.tracks[p.0].takes.len() { if i != k { rest.push(s.tracks[p.0].takes[i].clone()) } }
+    s.tracks[p.0].takes = move rest
+    s.shelve(p.0, new.at, new.end())
+    new.id = s.fresh()
+    s.clear_space(p.0, new.at, new.end(), 0)
+    let out = new.id
+    s.tracks[p.0].regions.push(move new)
+    out
+}
+
+// ---- Changing regions -------------------------------------------------------------
+
+/// Empties a stretch of a track, trimming, splitting or removing what lies there. `keep` is left alone.
+pub fn Song.clear_space(mut s: Song, track: u64, from: u32, to: u32, keep: u32) {
+    if to <= from { return }
+    let out: Vec<Region> = []
+    let old = std.mem.take(mut s.tracks[track].regions)
+    for r in move old {
+        if r.id == keep || r.end() <= from || r.at >= to { out.push(move r); continue }
+        if r.at < from {
+            let head = r.clone()
+            // A repeated region is cut to whole repeats plus nothing: simple, and never surprising.
+            if head.loops > 1 { let whole = (from - head.at) / head.len; if whole == 0 { head.loops = 1; head.len = from - head.at } else { head.loops = whole } }
+            else { head.len = from - head.at; head.fall = 0 }
+            out.push(move head)
+        }
+        if r.end() > to && r.loops == 1 {
+            let tail = r.clone()
+            let gone = to - tail.at
+            tail.id = s.fresh()
+            tail.at = to; tail.skip += gone; tail.len -= gone; tail.rise = 0
+            out.push(move tail)
+        }
+    }
+    s.tracks[track].regions = move out
+}
+
+/// Moves regions by a distance in ticks and tracks. What they land on makes way.
+pub fn Song.move_regions(mut s: Song, ids: [u32], by: i64, rows: i64) {
+    let first: i64 = 1_000_000_000
+    for id in ids { if s.find(id) is .Some(p) { first = std.num.min(first, s.tracks[p.0].regions[p.1].at.to_i64()) } }
+    let step = std.num.max(by, 0 - first)
+    for id in ids {
+        let .Some(p) = s.find(id) else { continue }
+        let to = std.num.clamp(p.0.to_i64() + rows, 0, s.tracks.len().to_i64() - 1).to_u64()
+        let r = s.tracks[p.0].regions[p.1].clone()
+        // Sound goes on microphone tracks and notes on the others.
+        let row = if s.tracks[to].mic == s.tracks[p.0].mic { to } else { p.0 }
+        s.drop_region(id)
+        r.at = (r.at.to_i64() + step).to_u32()
+        s.clear_space(row, r.at, r.end(), 0)
+        s.tracks[row].regions.push(move r)
+    }
+    s.fit()
+}
+pub fn Song.drop_region(mut s: Song, id: u32) {
+    if s.find(id) is .Some(p) {
+        let old = std.mem.take(mut s.tracks[p.0].regions)
+        for r in move old { if r.id != id { s.tracks[p.0].regions.push(move r) } }
+    }
+}
+pub fn Song.copy_regions(mut s: Song, ids: [u32], by: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for id in ids {
+        let .Some(p) = s.find(id) else { continue }
+        let r = s.tracks[p.0].regions[p.1].clone()
+        r.id = s.fresh()
+        r.at += by
+        s.clear_space(p.0, r.at, r.end(), 0)
+        out.push(r.id)
+        s.tracks[p.0].regions.push(move r)
+    }
+    s.fit()
+    out
+}
+/// Cuts a region in two at a point of the song. Repeats become regions of their own first.
+pub fn Song.split(mut s: Song, id: u32, at: u32) -> bool {
+    let .Some(p) = s.find(id) else { return false }
+    let r = s.tracks[p.0].regions[p.1].clone()
+    if at <= r.at || at >= r.end() { return false }
+    s.drop_region(id)
+    for l in 0u32..r.loops {
+        let one = r.clone()
+        one.loops = 1
+        one.at = r.at + l * r.len
+        if l > 0 { one.id = s.fresh() }
+        if at > one.at && at < one.end() {
+            let tail = one.clone()
+            tail.id = s.fresh()
+            tail.at = at; tail.skip += at - one.at; tail.len -= at - one.at; tail.rise = 0
+            one.len = at - one.at; one.fall = 0
+            s.tracks[p.0].regions.push(move tail)
+        }
+        s.tracks[p.0].regions.push(move one)
+    }
+    true
+}
+pub fn Song.trim_end(mut s: Song, id: u32, end: u32) {
+    let .Some(p) = s.find(id) else { return }
+    let at = s.tracks[p.0].regions[p.1].at
+    let most = s.sound_ticks(p)
+    let len = std.num.max(end, at + 60) - at
+    if most > 0 { len = std.num.min(len, most - s.tracks[p.0].regions[p.1].skip) }
+    s.tracks[p.0].regions[p.1].len = len
+    s.tracks[p.0].regions[p.1].loops = 1
+    s.clear_space(p.0, at, at + len, id)
+    s.fit()
+}
+pub fn Song.trim_start(mut s: Song, id: u32, start: u32) {
+    let .Some(p) = s.find(id) else { return }
+    let r = s.tracks[p.0].regions[p.1].clone()
+    let from = std.num.clamp(start, r.at - std.num.min(r.skip, r.at), r.at + r.len - 60)
+    s.tracks[p.0].regions[p.1].at = from
+    s.tracks[p.0].regions[p.1].skip = r.skip + from - r.at
+    s.tracks[p.0].regions[p.1].len = r.len + r.at - from
+    s.clear_space(p.0, from, r.end(), id)
+}
+pub fn Song.repeat(mut s: Song, id: u32, end: u32) {
+    let .Some(p) = s.find(id) else { return }
+    let r = s.tracks[p.0].regions[p.1].clone()
+    let n = std.num.clamp((std.num.max(end, r.at + r.len) - r.at + r.len / 2) / r.len, 1, 200)
+    s.tracks[p.0].regions[p.1].loops = n
+    s.clear_space(p.0, r.at, r.at + r.len * n, id)
+    s.fit()
+}
+/// How long a recording is in ticks, or 0 for notes.
+pub fn Song.sound_ticks(s: Song, p: (u64, u64)) -> u32 { (s.tracks[p.0].regions[p.1].count.to_f64() / per_tick(s.bpm)).to_u32() }
+
+/// Puts newly played notes on a track. Regions they touch grow to hold them, so nothing is lost.
+pub fn Song.add_take(mut s: Song, track: u64, notes: [Note]) -> u32 {
+    if notes.len() == 0 { return 0 }
+    let from: u32 = 4_000_000_000
+    let to: u32 = 0
+    for n in notes { from = std.num.min(from, n.at); to = std.num.max(to, n.at + n.dur) }
+    from = from / BAR * BAR
+    to = bars_of(to) * BAR
+    let all: Vec<Note> = notes.to_vec()
+    let id = s.fresh()
+    // Growing may reach further regions, so look until none is left.
+    let more = true
+    while more {
+        more = false
+        for k in 0..s.tracks[track].regions.len() {
+            let r = s.tracks[track].regions[k].clone()
+            if r.end() <= from || r.at >= to || r.sound() { continue }
+            for l in 0u32..r.loops { for n in r.notes {
+                if n.at < r.skip || n.at >= r.skip + r.len { continue }
+                let at = n.at - r.skip
+                all.push(Note { at: r.at + l * r.len + at, dur: std.num.min(n.dur, r.len - at), key: n.key, vel: n.vel })
+            } }
+            from = std.num.min(from, r.at)
+            to = std.num.max(to, r.end())
+            s.drop_region(r.id)
+            more = true
+            break
+        }
+    }
+    for i in 0..all.len() { all[i].at -= from }
+    let name = s.tracks[track].name.clone()
+    s.tracks[track].regions.push(Region { id: id, at: from, len: to - from, loops: 1, skip: 0, name: move name, notes: move all, first: 0, count: 0 })
+    s.fit()
+    id
+}
+
+/// Changes the tempo. Notes follow it; recordings keep their speed, so their length in beats changes.
+pub fn Song.set_tempo(mut s: Song, bpm: u32) {
+    let to = std.num.clamp(bpm, 30, 240)
+    let k = to.to_f64() / s.bpm.to_f64()
+    for i in 0..s.tracks.len() { for j in 0..s.tracks[i].regions.len() {
+        if s.tracks[i].regions[j].count > 0 {
+            s.tracks[i].regions[j].len = std.num.max((s.tracks[i].regions[j].len.to_f64() * k + 0.5).to_u32(), 60)
+            s.tracks[i].regions[j].skip = (s.tracks[i].regions[j].skip.to_f64() * k + 0.5).to_u32()
+            s.tracks[i].regions[j].rise = (s.tracks[i].regions[j].rise.to_f64() * k + 0.5).to_u32()
+            s.tracks[i].regions[j].fall = (s.tracks[i].regions[j].fall.to_f64() * k + 0.5).to_u32()
+        }
+    }
+        for j in 0..s.tracks[i].takes.len() {
+            s.tracks[i].takes[j].len = std.num.max((s.tracks[i].takes[j].len.to_f64() * k + 0.5).to_u32(), 60)
+            s.tracks[i].takes[j].skip = (s.tracks[i].takes[j].skip.to_f64() * k + 0.5).to_u32()
+        }
+    }
+    s.bpm = to
+}
+
+pub fn quantise(mut notes: [Note], grid: u32) {
+    if grid == 0 { return }
+    for i in 0..notes.len() { notes[i].at = (notes[i].at + grid / 2) / grid * grid }
+}
+
+/// Accepts only songs that make sense, so a broken file cannot break the app.
+pub fn Song.checked(move s: Song, instruments: u32, pool: u32) -> Song {
+    s.bpm = std.num.clamp(s.bpm, 30, 240)
+    s.volume = std.f64.clamp(s.volume, 0.0, 1.0)
+    s.room = std.f64.clamp(s.room, 0.0, 1.0)
+    s.root = s.root % 12
+    s.scale = std.num.min(s.scale, 12)
+    s.echo_beats = std.f64.clamp(s.echo_beats, 0.125, 2.0)
+    s.echo_again = std.f64.clamp(s.echo_again, 0.0, 0.9)
+    s.push = std.f64.clamp(s.push, 0.0, 15.0)
+    s.swing = std.f64.clamp(s.swing, 0.0, 0.6)
+    if s.cycle_b <= s.cycle_a || s.cycle_b > 999 * BAR { s.cycle_a = 0; s.cycle_b = BAR * 4; s.cycle = false }
+    let old = std.mem.take(mut s.tracks)
+    let seen: Vec<u32> = []
+    let top: u32 = 0
+    for t in move old {
+        if seen.contains(t.id) || t.id == 0 || t.id > 19 || (t.id > 8 && t.id < 12) { continue }
+        seen.push(t.id)
+        t.inst = std.num.min(t.inst, instruments - 1)
+        t.vol = std.f64.clamp(t.vol, 0.0, 1.0)
+        t.pan = std.f64.clamp(t.pan, -1.0, 1.0)
+        t.room = std.f64.clamp(t.room, 0.0, 1.0)
+        if t.fx.len() != 10 { t.fx = no_fx() }
+        for i in 0..10u64 { t.fx[i] = std.f64.clamp(t.fx[i], if i == 2 || i == 3 || i == 5 { -18.0 } else { 0.0 }, if i == 4 { 9000.0 } else if i == 1 { 1000.0 } else if i == 2 || i == 3 || i == 5 { 18.0 } else { 1.0 }) }
+        let dots = std.mem.take(mut t.line)
+        for d in dots { if d.at < 999 * BAR && t.line.len() < 200 { let _ = t.dot(d.at, d.v) } }
+        t.takes.retain { r => r.count > 0 && r.len > 0 && r.loops > 0 && r.first <= pool && r.count <= pool - r.first }
+        let regions = std.mem.take(mut t.regions)
+        for r in move regions {
+            if r.len < 1 || r.loops < 1 || r.loops > 200 || r.at > 999 * BAR || r.len > 999 * BAR || r.skip > 999 * BAR { continue }
+            if r.count > 0 && (r.first > pool || r.count > pool - r.first) { continue }
+            top = std.num.max(top, r.id)
+            r.gain = std.f64.clamp(r.gain, 0.0, 4.0)
+            r.rise = std.num.min(r.rise, r.len); r.fall = std.num.min(r.fall, r.len)
+            r.notes.retain { n => n.key < 128 && n.vel > 0 && n.vel < 128 && n.at < 999 * BAR && n.dur < 999 * BAR }
+            t.regions.push(move r)
+        }
+        s.tracks.push(move t)
+    }
+    s.next = std.num.max(s.next, top)
+    s.fit()
+    move s
+}
+pub fn parse_song(text: str, instruments: u32, pool: u32) -> Option<Song> {
+    try { .Some(std.json.decode<Song>(text)?.checked(instruments, pool)) } catch { _ => .None }
+}

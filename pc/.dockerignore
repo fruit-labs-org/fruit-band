@@ -1,0 +1,14 @@
+*
+!shell.c
+!win.cpp
+!gl.h
+!fix.S
+!engine.def
+!app.rc
+!app.manifest
+!fruit-band.ico
+!nanovg.py
+!icons.py
+!build/engine.h
+!build/linux
+!build/win

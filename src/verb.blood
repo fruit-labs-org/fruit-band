@@ -1,0 +1,54 @@
+namespace swara
+
+/// A small hall: eight combs and four all-passes a side.
+@repr(C)
+pub struct Hall {
+    comb: [f32; 28800]
+    pass: [f32; 5120]
+    store: [f32; 16]
+    at: [u32; 24]
+}
+
+fn comb_len(i: u64) -> u64 {
+    let side: u64 = if i >= 8 { 25 } else { 0 }
+    side + match i % 8 { 0 => 1215, 1 => 1293, 2 => 1390, 3 => 1476, 4 => 1548, 5 => 1623, 6 => 1695, _ => 1760 }
+}
+
+fn pass_len(i: u64) -> u64 {
+    let side: u64 = if i >= 4 { 25 } else { 0 }
+    side + match i % 4 { 0 => 605, 1 => 480, 2 => 371, _ => 245 }
+}
+
+pub fn Hall.run(mut h: Hall, input: [f32], mut l: [f32], mut r: [f32], room: f32) {
+    let back = 0.70 + 0.26 * room
+    for c in 0..16 {
+        let n = comb_len(c)
+        let base = c * 1800
+        let at = h.at[c].to_u64()
+        let s = h.store[c]
+        for i in 0..STEP {
+            let y = h.comb[base + at]
+            s = y * 0.72 + s * 0.28
+            h.comb[base + at] = input[i] + s * back
+            at += 1
+            if at >= n { at = 0 }
+            if c < 8 { l[i] += y } else { r[i] += y }
+        }
+        h.store[c] = s + 1.0e-18
+        h.at[c] = at.to_u32()
+    }
+    for c in 0..8 {
+        let n = pass_len(c)
+        let base = c * 640
+        let at = h.at[16 + c].to_u64()
+        for i in 0..STEP {
+            let x = if c < 4 { l[i] } else { r[i] }
+            let y = h.pass[base + at]
+            h.pass[base + at] = x + y * 0.5
+            at += 1
+            if at >= n { at = 0 }
+            if c < 4 { l[i] = y - x } else { r[i] = y - x }
+        }
+        h.at[16 + c] = at.to_u32()
+    }
+}

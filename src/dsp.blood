@@ -1,0 +1,60 @@
+namespace swara
+
+/// The engine runs at one fixed rate; the browser resamples if the device differs.
+pub const SR: f32 = 48000.0
+/// Control step in samples. Envelopes, vibrato and events move once per step.
+pub const STEP: u64 = 32
+pub const STEP_F: f32 = 32.0
+
+pub fn hz(note: f32) -> f32 { 440.0 * std.f32.exp2((note - 69.0) / 12.0) }
+
+/// Per-sample multiplier that falls 60 dB in `t` seconds.
+pub fn fall(t: f32) -> f32 { std.f32.exp(-6.907755 / (std.f32.max(t, 0.001) * SR)) }
+
+/// sin(2*pi*p) for p in 0..1, accurate to about 0.0002.
+pub fn sin01(p: f32) -> f32 {
+    let x = p * 4.0
+    let y: f32 = 0.0
+    if x < 1.0 { y = x } else if x < 3.0 { y = 2.0 - x } else { y = x - 4.0 }
+    let z = y * y
+    y * (1.570_796 - z * (0.645_963 - z * (0.079_689 - z * 0.004_673)))
+}
+
+pub fn soft(x: f32) -> f32 {
+    let c = std.f32.clamp(x, -3.0, 3.0)
+    let z = c * c
+    c * (27.0 + z) / (27.0 + 9.0 * z)
+}
+
+@overflow(wrap)
+pub fn next_rand(s: u32) -> u32 { s * 1_664_525 + 1_013_904_223 }
+
+/// White noise in -1..1; advances the seed.
+pub fn noise(mut seed: u32) -> f32 {
+    seed = next_rand(seed)
+    (seed >> 8).to_f32() * 0.000_000_119_209_3 - 1.0
+}
+
+/// State-variable filter: one unit gives low, band and high outputs.
+@repr(C) @derive(Copy)
+pub struct Svf { a: f32, b: f32, g: f32, k: f32 }
+
+pub fn Svf.tune(mut f: Svf, freq: f32, q: f32) {
+    let w = std.f32.min(freq, SR * 0.45) * std.f32.PI / SR
+    f.g = std.f32.tan(w)
+    f.k = 1.0 / q
+}
+
+@repr(C) @derive(Copy)
+pub struct Bands { lo: f32, bp: f32, hi: f32 }
+
+pub fn Svf.run(mut f: Svf, x: f32) -> Bands {
+    let h = (x - (f.g + f.k) * f.a - f.b) / (1.0 + f.g * (f.g + f.k))
+    let v = f.g * h
+    let bp = v + f.a
+    f.a = bp + v
+    let u = f.g * bp
+    let lo = u + f.b
+    f.b = lo + u
+    Bands { lo: lo, bp: bp * f.k, hi: h }
+}

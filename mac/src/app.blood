@@ -1,0 +1,1213 @@
+/// The app's state, and what happens when something is pressed, played, recorded, opened or saved.
+namespace studio
+
+@derive(std.Json) pub struct Info { name: str, family: str, from: str, about: str, low: u32, high: u32 }
+@derive(std.Json) pub struct Scale { name: str, steps: Vec<u32>, about: str }
+@derive(std.Json) pub struct Tune { name: str, from: str, bpm: u32, notes: str }
+@derive(std.Json) pub struct Book { instruments: Vec<Info>, scales: Vec<Scale>, tunes: Vec<Tune> }
+
+/// What the app remembers between days, besides the song.
+@derive(std.Json)
+pub struct Pref { octave: u32, keys: u32 = 0, lines: bool = false, agents: bool = false, fit: bool = false, seen: bool = false, touch: f64, library: bool, bottom: bool, tab: u32, theme: u32, zoom: f64, height: f64, file: str }
+
+@derive(Copy) pub struct Held { from: u32, note: u32 }
+@derive(Copy) pub struct Step { note: u32, beats: f64 }
+
+pub const TAB_KEYS: u32 = 0
+pub const TAB_EDIT: u32 = 1
+pub const TAB_MIX: u32 = 2
+pub const TAB_IDEAS: u32 = 3
+pub const TAB_LEARN: u32 = 4
+
+pub struct App {
+    ui: Ui, song: Song, book: Book, pref: Pref
+    undo: Vec<Song> = [], redo: Vec<Song> = []
+    /// The song as it was when the present drag began.
+    before: Option<Song> = .None
+    drag: u32 = 0, drag_id: u32 = 0, drag_x: f32 = 0.0, drag_y: f32 = 0.0, drag_moved: bool = false
+    track: u64 = 0
+    picked: Vec<u32> = []
+    edit: u32 = 0
+    marks: Vec<u64> = []
+    clip_regions: Vec<Region> = [], clip_notes: Vec<Note> = []
+    now: f64 = 0.0
+    pos: f64 = 0.0, playing: bool = false, recording: bool = false, asked: f64 = 0.0
+    rec_from: f64 = 0.0, rec_base: u64 = 0, rec_track: u64 = 0, rec_mic: bool = false, taken: Vec<Note> = [], rec_seen: f64 = 0.0
+    levels: [f32; 22] = [0.0; 22]
+    held: Vec<Held> = [], pedal: bool = false, pedal_lock: bool = false, chord: str = "", bent: i32 = 0, mod: u32 = 0
+    show_line: bool = false, sx: f32 = 0.0, sy: f32 = 0.0, lib_y: f32 = 0.0, roll_x: f32 = 0.0, roll_y: f32 = 700.0, roll_zoom: f32 = 64.0, mix_x: f32 = 0.0
+    family: u64 = 0, find: str = ""
+    file: str = "", edited: bool = false, then: u32 = 0, then_path: str = ""
+    send_setup: bool = true, send_notes: bool = true, save_at: f64 = 0.0, sound_saved: u32 = 0
+    toast: str = "", toast_until: f64 = 0.0
+    export: str = "", export_at: f32 = 0.0
+    help: bool = false
+    /// The sheet that is open: 0 none, 1 templates, 2 guides, 3 settings.
+    sheet: u32 = 0, set_tab: u64 = 0, sheet_y: f32 = 0.0
+    /// The guide that is running, its step, and the song's numbers when the step began.
+    guide: u64 = 0, guide_at: u64 = 0, guiding: bool = false, guide_was: [u64; 4] = [0; 4]
+    /// More files to write after this one: a track each. `cut` is a length in seconds, 0 for the whole song.
+    jobs: Vec<u64> = [], job_base: str = "", cut: u32 = 0
+    /// Ideas: beats or chords, and what is chosen there.
+    idea: u64 = 0, idea_steps: u64 = 0, idea_style: u64 = 0, idea_y: f32 = 0.0
+    dot_new: bool = false, dot_track: u64 = 0, dot_k: u64 = 0
+    loud: [f32; 4] = [-70.0, -70.0, -70.0, 0.0]
+    own: Vec<Step> = [], own_name: str = ""
+    agents: Vec<u32> = [], agent_busy: u64 = 99, served: u32 = 0, strikes: u64 = 0, real: u32 = 0, device: str = ""
+    tune: u64 = 0, steps: Vec<Step> = [], at_step: u64 = 0, learning: bool = false, listening: bool = false, listen_at: f64 = 0.0, listen_note: u32 = 0
+    menu_was: str = "", title_was: str = "", dark: bool = true, midi: u32 = 0, done: bool = false
+}
+
+pub fn App.kit(a: App, inst: u32) -> bool { a.book.instruments[inst.to_u64()].family == "Drums" || a.book.instruments[inst.to_u64()].family == "Sound effects" }
+pub fn App.inst(a: App) -> u32 { if a.track < a.song.tracks.len() { a.song.tracks[a.track].inst } else { 0 } }
+pub fn App.on_mic(a: App) -> bool { a.track < a.song.tracks.len() && a.song.tracks[a.track].mic }
+pub fn App.pads(a: App) -> bool { !a.on_mic() && a.kit(a.inst()) }
+
+// ---- Changing the song, with undo -------------------------------------------------
+
+/// Call before a change.
+pub fn App.keep(mut a: App) {
+    a.undo.push(a.song.clone())
+    if a.undo.len() > 100 { a.undo = a.undo.slice(1, a.undo.len()) }
+    a.redo.clear()
+}
+/// Call after a change.
+pub fn App.changed(mut a: App) {
+    a.send_setup = true
+    a.send_notes = true
+    a.edited = true
+    a.save_at = a.now + 0.6
+    if a.track >= a.song.tracks.len() { a.track = std.num.max(a.song.tracks.len(), 1) - 1 }
+}
+/// Drags change the song many times but are undone in one step.
+pub fn App.begin_drag(mut a: App, kind: u32, id: u32) {
+    a.drag = kind; a.drag_id = id; a.drag_x = a.ui.mx; a.drag_y = a.ui.my; a.drag_moved = false
+    a.before = .Some(a.song.clone())
+}
+pub fn App.back_to_start(mut a: App) { if a.before is .Some(s) { a.song = s.clone() } }
+pub fn App.end_drag(mut a: App) {
+    let old = std.mem.take(mut a.before)
+    if a.drag_moved { if move old is .Some(s) {
+        a.undo.push(move s)
+        a.redo.clear()
+        a.changed()
+    } }
+    a.drag = 0
+}
+fn App.swap(mut a: App, back: bool) {
+    if a.recording { return }
+    if (if back { a.undo.len() } else { a.redo.len() }) == 0 { return }
+    let old = if back { a.undo.pop() ?? Song.new() } else { a.redo.pop() ?? Song.new() }
+    let new = std.mem.replace(mut a.song, move old)
+    if back { a.redo.push(move new) } else { a.undo.push(move new) }
+    a.picked.clear(); a.marks.clear()
+    a.changed()
+}
+
+pub fn App.tell(mut a: App, text: str) needs { Sh } { a.toast = text.clone(); a.toast_until = a.now + 4.0; Sh.say(bytes(text)) }
+
+// ---- Playing by hand --------------------------------------------------------------
+
+/// Musical typing, key for key as in GarageBand: the home row is the white keys from C, the row above holds the black ones.
+pub const TYPING: [u32; 19] = [0, 13, 1, 14, 2, 3, 17, 5, 16, 4, 32, 38, 40, 31, 37, 35, 41, 39, 30]
+/// Easy scale: both rows play only notes of the scale, the upper row an octave higher.
+const HOME: [u32; 11] = [0, 1, 2, 3, 5, 4, 38, 40, 37, 41, 39]
+const UPPER: [u32; 10] = [12, 13, 14, 15, 17, 16, 32, 34, 31, 35]
+/// Drum kits follow the General MIDI drum map, as GarageBand does: A kick, S snare, T hi-hat. Row by row, the pad each typing key plays.
+const KIT_PADS: [u32; 19] = [0, 9, 1, 10, 1, 4, 2, 4, 11, 5, 3, 5, 6, 7, 6, 8, 7, 8, 7]
+/// Hand drums and effects: the home row, then the row above.
+const PADS: [u32; 12] = [0, 1, 2, 3, 5, 4, 38, 40, 13, 14, 17, 16]
+const CHORDS: [u32; 7] = [18, 19, 20, 21, 23, 22, 26]
+const PRINTED: str = "ASDFHGZXCV?BQWERYT123465=97-80]OU[IP?LJ'K;\\,/NM."
+
+/// What is printed on a key, for the number macOS gives it.
+pub fn key_name(code: u32) -> str {
+    if code.to_u64() >= PRINTED.len() { return "" }
+    let i = code.to_u64()
+    PRINTED[i..i + 1].clone()
+}
+fn degree(steps: [u32], d: u64) -> u32 { 12 * (d / steps.len()).to_u32() + steps[d % steps.len()] }
+
+pub fn chord_of(c: u64, tonic: u32, steps: [u32]) -> Vec<u32> {
+    // Scales with fewer or more than seven notes borrow their chords from plain major or minor.
+    let major: [u32; 7] = [0, 2, 4, 5, 7, 9, 11]
+    let minor: [u32; 7] = [0, 2, 3, 5, 7, 8, 10]
+    let has_third = false
+    for s in steps { if s == 4 { has_third = true } }
+    let k: Vec<u32> = if steps.len() == 7 { steps.to_vec() } else if has_third { major.to_vec() } else { minor.to_vec() }
+    [tonic + degree(k, c) - 12, tonic + degree(k, c), tonic + degree(k, c + 2), tonic + degree(k, c + 4)]
+}
+
+/// The notes a key of the computer keyboard plays. `kind`: 0 musical typing, 1 easy scale, 2 drum kit, 3 other pads.
+pub fn notes_for(code: u32, kind: u32, base: u32, root: u32, steps: [u32]) -> Vec<u32> {
+    if kind == 3 { for i in 0..12u64 { if PADS[i] == code { return [i.to_u32()] } }; return [] }
+    if kind != 1 {
+        for i in 0..19u64 { if TYPING[i] == code { return [if kind == 2 { KIT_PADS[i] } else { base + i.to_u32() }] } }
+        return []
+    }
+    for i in 0..11u64 { if HOME[i] == code { return [base + root + degree(steps, i)] } }
+    for i in 0..10u64 { if UPPER[i] == code { return [base + root + 12 + degree(steps, i)] } }
+    for i in 0..7u64 { if CHORDS[i] == code { return chord_of(i, base + root, steps) } }
+    []
+}
+pub fn App.layout(a: App) -> u32 { if a.pads() { if a.inst() == 62 || a.inst() == 63 { 2 } else { 3 } } else if a.pref.keys == 2 { 1 } else { 0 } }
+pub fn App.base(a: App) -> u32 { 12 * (a.pref.octave + 1) }
+/// Which computer key plays each of the 128 notes, for the labels.
+pub fn App.labels(a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for _i in 0..128 { out.push("") }
+    let kind = a.layout()
+    let put: Vec<u32> = []
+    if kind == 1 { for k in HOME { put.push(k) }; for k in UPPER { put.push(k) } } else if kind == 3 { for k in PADS { put.push(k) } } else { for i in 0..18u64 { put.push(TYPING[i]) } }
+    for code in put {
+        let n = notes_for(code, kind, a.base(), a.song.root, a.book.scales[a.song.scale.to_u64()].steps)
+        if n.len() == 1 && n[0] < 128 && out[n[0].to_u64()].len() == 0 { out[n[0].to_u64()] = key_name(code) }
+    }
+    out
+}
+
+pub fn App.is_down(a: App, note: u32) -> bool { for h in a.held { if h.note == note { return true } }; false }
+pub fn App.strike(mut a: App, from: u32, note: u32, vel: f32) needs { Sh } {
+    if note > 127 || a.on_mic() { return }
+    Sh.send(1, 0, note, 0, 0, std.f32.clamp(vel, 0.08, 1.0), 0.0, 0.0)
+    a.held.push(Held { from: from, note: note })
+    a.strikes += 1
+    a.name_chord()
+    if a.learning && a.at_step < a.steps.len() && a.steps[a.at_step].note == note {
+        a.at_step += 1
+        a.follow()
+        if a.at_step == a.steps.len() { a.learning = false; let t = if a.own_name.len() > 0 { a.own_name.clone() } else { a.book.tunes[a.tune].name.clone() }; a.tell("You played all of $t. Well done.") }
+    }
+}
+pub fn App.release(mut a: App, from: u32) needs { Sh } {
+    let gone: Vec<u32> = []
+    for h in a.held { if h.from == from { gone.push(h.note) } }
+    if gone.len() == 0 { return }
+    a.held.retain { h => h.from != from }
+    for n in gone { if !a.is_down(n) { Sh.send(2, 0, n, 0, 0, 0.0, 0.0, 0.0) } }
+    a.name_chord()
+}
+pub fn App.let_go(mut a: App) needs { Sh } {
+    let all: Vec<u32> = [h.from for h in a.held]
+    for f in all { a.release(f) }
+    if a.pedal && !a.pedal_lock { a.set_pedal(false) }
+    a.bent = 0
+    Sh.send(4, 0, 0, 0, 0, 0.0, 0.0, 0.0)
+}
+pub fn App.set_pedal(mut a: App, on: bool) needs { Sh } {
+    if a.pedal != on { a.pedal = on; Sh.send(3, if on { 1 } else { 0 }, 0, 0, 0, 0.0, 0.0, 0.0) }
+}
+const NAMES: [str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+pub fn note_name(n: u32) -> str { let k = NAMES[(n % 12).to_u64()].clone(); "$k${(n / 12).to_i32() - 1}" }
+pub fn pitch_name(n: u32) -> str { NAMES[(n % 12).to_u64()].clone() }
+pub fn is_black(n: u32) -> bool { let k = n % 12; k == 1 || k == 3 || k == 6 || k == 8 || k == 10 }
+
+fn App.name_chord(mut a: App) needs { Sh } {
+    a.chord = ""
+    if a.pads() || a.held.len() == 0 { return }
+    let low: u32 = 127
+    let classes: u32 = 0
+    for h in a.held { low = std.num.min(low, h.note); classes = classes | (1u32 << (h.note % 12)) }
+    if a.held.len() == 1 { a.chord = note_name(low); return }
+    let room: Vec<u8> = Vec.filled<u8>(32, 0)
+    let n = Sh.chord_name(classes, low % 12, mut room).to_u64()
+    a.chord = std.text.from_utf8_slice(room.view_of()[0..n]) ?? ""
+}
+
+// ---- Transport --------------------------------------------------------------------
+
+fn App.seek(mut a: App, ticks: f64) needs { Sh } {
+    if a.recording { return }
+    a.pos = std.f64.clamp(ticks, 0.0, (a.song.bars * BAR - 1).to_f64())
+    a.asked = a.now
+    Sh.send(7, 0, 0, 0, 0, a.pos.to_f32(), 0.0, 0.0)
+}
+pub fn App.play(mut a: App) needs { Sh } {
+    if a.playing { a.stop(); return }
+    a.sync()
+    if a.song.cycle && (a.pos < a.song.cycle_a.to_f64() || a.pos >= a.song.cycle_b.to_f64()) { a.seek(a.song.cycle_a.to_f64()) }
+    Sh.send(6, 1, 0, 0, 0, 0.0, 0.0, 0.0)
+    a.playing = true
+    a.asked = a.now
+}
+pub fn App.record(mut a: App) needs { Sh } {
+    if a.recording { a.stop(); return }
+    if a.playing { a.stop() }
+    if a.song.tracks.len() == 0 { let _ = a.song.add_track("Grand Piano", 0, false) }
+    let mic = a.on_mic()
+    if mic {
+        let may = Sh.mic_allowed()
+        if may == 0 { Sh.mic_ask(); return }
+        if may == 1 { a.tell("Fruit Band may not use the microphone. Allow it in System Settings, Privacy & Security, Microphone."); return }
+    }
+    if a.song.cycle && !mic && (a.pos < a.song.cycle_a.to_f64() || a.pos >= a.song.cycle_b.to_f64()) { a.seek(a.song.cycle_a.to_f64()) }
+    a.sync()
+    if mic {
+        Sh.send(12, 0, 0, 0, 0, 0.0, 0.0, 0.0)
+        if Sh.mic_start() == 0 { a.send_setup = true; a.tell("No microphone was found."); return }
+    }
+    a.rec_mic = mic; a.rec_track = a.track; a.rec_from = a.pos; a.rec_base = a.song.flat_notes().len() / 4
+    a.taken.clear()
+    Sh.send(6, 1, if mic { 0 } else { 1 }, a.song.tracks[a.track].id, if a.song.count_in { 2 } else { 0 }, 0.0, 0.0, 0.0)
+    a.playing = true
+    a.recording = true
+    a.asked = a.now
+}
+pub fn App.stop(mut a: App) needs { Sh } {
+    Sh.send(6, 0, 0, 0, 0, 0.0, 0.0, 0.0)
+    a.playing = false
+    a.asked = a.now
+    if a.recording { a.recording = false; a.finish_take() }
+}
+
+/// Notes the engine has taken down since recording began.
+fn App.new_notes(a: App) -> Vec<Note> needs { Sh } {
+    let room: Vec<u32> = Vec.filled<u32>(80000, 0)
+    let n = Sh.read_notes(mut room).to_u64()
+    let out: Vec<Note> = []
+    for i in a.rec_base..std.num.max(n, a.rec_base) {
+        let v = room[i * 4 + 3]
+        // A key still held has no length yet; draw it up to now.
+        let open = v % 1024 >= 512
+        let long = if open { std.f64.max(a.pos - room[i * 4].to_f64(), 30.0).to_u32() } else { std.num.max(room[i * 4 + 1], 1) }
+        out.push(Note { at: room[i * 4], dur: long, key: room[i * 4 + 2] % 256, vel: std.num.clamp(v % 256, 1, 127) })
+    }
+    out
+}
+fn App.finish_take(mut a: App) needs { Sh } {
+    // The engine closes held notes when it stops; give it a moment to say so.
+    let st: Vec<f32> = Vec.filled<f32>(34, 0.0)
+    for _i in 0..40 {
+        Sh.status(mut st)
+        if st[1] == 0.0 { break }
+        let e = Ev { kind: 0, a: 0, b: 0, c: 0, x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+        // Anything pressed in these few milliseconds is not worth keeping.
+        let _ = Sh.next(mut e, 5)
+        if e.kind == KEYUP { a.release(e.a) }
+    }
+    if a.rec_mic {
+        let m: Vec<f64> = Vec.filled<f64>(5, 0.0)
+        Sh.mic_state(mut m)
+        Sh.mic_stop()
+        let k = per_tick(a.song.bpm)
+        // Where the first recorded sample belongs in the song.
+        let start = m[2] + m[3] * 48000.0 / k
+        let cut = std.f64.max(a.rec_from - start, 0.0)
+        let at = std.f64.max(start, a.rec_from).to_u32()
+        let len = m[1] / k - cut
+        if len < 60.0 { a.tell("Nothing was recorded."); a.send_setup = true; return }
+        a.keep()
+        let id = a.song.fresh()
+        let name = a.song.tracks[a.rec_track].name.clone()
+        a.song.shelve(a.rec_track, at, at + len.to_u32())
+        a.song.clear_space(a.rec_track, at, at + len.to_u32(), 0)
+        a.song.tracks[a.rec_track].regions.push(Region { id: id, at: at, len: len.to_u32(), loops: 1, skip: cut.to_u32(), name: move name, notes: [], first: m[0].to_u32(), count: m[1].to_u32() })
+        a.song.fit()
+        a.picked = [id]; a.edit = id
+    } else {
+        let notes = a.new_notes()
+        if notes.len() > 0 {
+            a.keep()
+            let id = a.song.add_take(a.rec_track, notes)
+            a.picked = [id]; a.edit = id; a.marks.clear()
+        }
+    }
+    a.taken.clear()
+    a.changed()
+}
+
+/// One command, to the engine that plays or to the one that writes a file.
+fn put(file: bool, op: u32, a: u32, b: u32, c: u32, d: u32, x: f32, y: f32, z: f32) needs { Sh } {
+    if file { Sh.bounce_do(op, a, b, c, d, x, y, z) } else { Sh.send(op, a, b, c, d, x, y, z) }
+}
+/// Everything about the song but its notes. `only` lets one track be heard alone; -1 is all.
+fn App.set_up(a: App, file: bool, only: i64) needs { Sh } {
+    let s = a.song.clone()
+    put(file, 8, s.bars, 0, if s.metro && !file { 1 } else { 0 }, if file { 0 } else { s.snap }, s.bpm.to_f32(), 0.0, 0.0)
+    put(file, 9, 0, 0, 0, 0, s.volume.to_f32(), s.room.to_f32(), if file { 0.0 } else { Sh.latency() })
+    if !file { put(file, 12, if s.cycle { 1 } else { 0 }, 0, 0, 0, s.cycle_a.to_f32(), s.cycle_b.to_f32(), 0.0) }
+    put(file, 14, 0, 0, 0, 0, s.echo_beats.to_f32(), s.echo_again.to_f32(), 0.0)
+    put(file, 15, 0, 0, 0, 0, if only >= 0 { 0.0 } else { s.push.to_f32() }, 0.0, 0.0)
+    for i in 0..s.tracks.len() {
+        let t = s.tracks[i].clone()
+        let quiet = if only >= 0 { i.to_i64() != only } else { s.silent(i) }
+        put(file, 10, t.id, t.inst, if quiet { 1 } else { 0 }, 0, loud(t.vol), t.pan.to_f32(), 0.0)
+        put(file, 11, t.id, 0, 0, 0, (t.room * 2.0).to_f32(), 0.0, 0.0)
+        for k in 0..10u64 { put(file, 13, t.id, k.to_u32(), 0, 0, t.fx[k].to_f32(), 0.0, 0.0) }
+        if !file && i == a.track && !t.mic {
+            put(file, 10, 0, t.inst, 0, 0, loud(t.vol), t.pan.to_f32(), 0.0)
+            put(file, 11, 0, 0, 0, 0, (t.room * 2.0).to_f32(), 0.0, 0.0)
+            for k in 0..10u64 { put(file, 13, 0, k.to_u32(), 0, 0, t.fx[k].to_f32(), 0.0, 0.0) }
+        }
+    }
+}
+/// Tells the engine what has changed.
+fn App.sync(mut a: App) needs { Sh } {
+    if a.send_setup { a.send_setup = false; a.set_up(false, -1); Sh.curves(a.song.flat_lines()) }
+    if a.send_notes && !a.recording {
+        a.send_notes = false
+        Sh.notes(a.song.flat_notes())
+        Sh.clips(a.song.flat_clips())
+    }
+}
+/// A fader at 80% is the instrument's own loudness.
+pub fn loud(v: f64) -> f32 { (v * v / 0.64).to_f32() }
+
+// ---- Tracks and regions -----------------------------------------------------------
+
+pub fn App.select_track(mut a: App, i: u64) needs { Sh } {
+    if i >= a.song.tracks.len() || i == a.track { return }
+    a.let_go()
+    a.track = i
+    a.send_setup = true
+    a.reach()
+}
+/// Starts in a range that suits the instrument: a tuba low, a glockenspiel high.
+fn App.reach(mut a: App) {
+    if a.on_mic() || a.pads() { return }
+    let x = a.inst().to_u64()
+    let (lo, hi) = (a.book.instruments[x].low, a.book.instruments[x].high)
+    if a.base() + 24 < lo || a.base() + 7 > hi { a.pref.octave = std.num.clamp((lo + hi) / 24, 1, 8) - 1 }
+}
+pub fn App.choose(mut a: App, inst: u32) needs { Sh } {
+    if a.recording { return }
+    if a.song.tracks.len() == 0 || a.on_mic() { a.new_track(inst, false); return }
+    a.let_go()
+    a.keep()
+    let old = a.book.instruments[a.inst().to_u64()].name.clone()
+    let new = a.book.instruments[inst.to_u64()].name.clone()
+    // Keep a name the person gave.
+    if a.song.tracks[a.track].name == old { a.song.tracks[a.track].name = move new }
+    a.song.tracks[a.track].inst = inst
+    a.changed()
+    a.reach()
+}
+pub fn App.new_track(mut a: App, inst: u32, mic: bool) needs { Sh } {
+    if a.recording { return }
+    a.let_go()
+    a.keep()
+    let name = if mic { "Microphone" } else { a.book.instruments[inst.to_u64()].name.clone() }
+    let made = a.song.add_track(name, inst, mic)
+    if made is .Some(i) { a.track = i; a.picked.clear(); a.edit = 0; a.changed(); a.reach() } else { let _ = a.undo.pop() ?? Song.new(); a.tell("A song has at most 16 tracks.") }
+}
+fn App.drop_track(mut a: App) needs { Sh } {
+    if a.recording || a.track >= a.song.tracks.len() { return }
+    a.let_go()
+    a.keep()
+    let old = std.mem.take(mut a.song.tracks)
+    let k: u64 = 0
+    for t in move old { if k != a.track { a.song.tracks.push(move t) }; k += 1 }
+    a.picked.clear(); a.edit = 0
+    a.changed()
+}
+fn App.double_track(mut a: App) needs { Sh } {
+    if a.recording || a.track >= a.song.tracks.len() { return }
+    let .Some(id) = a.song.free_id() else { a.tell("A song has at most 16 tracks."); return }
+    a.keep()
+    let t = a.song.tracks[a.track].clone()
+    t.id = id
+    for i in 0..t.regions.len() { t.regions[i].id = a.song.fresh() }
+    a.song.tracks.push(move t)
+    a.track = a.song.tracks.len() - 1
+    a.changed()
+}
+/// An empty region to write notes in.
+pub fn App.new_region(mut a: App, track: u64, at: u32) {
+    if a.recording || a.song.tracks[track].mic { return }
+    a.keep()
+    let id = a.song.fresh()
+    let len = if a.kit(a.song.tracks[track].inst) { BAR } else { BAR * 2 }
+    let from = at / BAR * BAR
+    a.song.clear_space(track, from, from + len, 0)
+    let name = a.song.tracks[track].name.clone()
+    a.song.tracks[track].regions.push(Region { id: id, at: from, len: len, loops: 1, skip: 0, name: move name, notes: [], first: 0, count: 0 })
+    a.song.fit()
+    a.picked = [id]; a.edit = id; a.marks.clear()
+    a.pref.bottom = true; a.pref.tab = TAB_EDIT
+    a.changed()
+}
+pub fn App.in_editor(a: App) -> bool { a.pref.bottom && a.pref.tab == TAB_EDIT && a.marks.len() > 0 && a.song.find(a.edit).is_some() }
+
+fn App.delete(mut a: App) {
+    if a.recording { return }
+    if a.in_editor() {
+        let .Some(p) = a.song.find(a.edit) else { return }
+        a.keep()
+        let old = std.mem.take(mut a.song.tracks[p.0].regions[p.1].notes)
+        for i in 0..old.len() { if !a.marks.contains(i) { a.song.tracks[p.0].regions[p.1].notes.push(old[i]) } }
+        a.marks.clear()
+        a.changed()
+    } else if a.picked.len() > 0 {
+        a.keep()
+        let ids = std.mem.take(mut a.picked)
+        for id in ids { a.song.drop_region(id) }
+        a.changed()
+    }
+}
+fn App.copy_chosen(mut a: App) {
+    if a.in_editor() {
+        let .Some(p) = a.song.find(a.edit) else { return }
+        a.clip_regions.clear()
+        a.clip_notes = [a.song.tracks[p.0].regions[p.1].notes[i] for i in a.marks]
+    } else if a.picked.len() > 0 {
+        a.clip_notes.clear()
+        a.clip_regions.clear()
+        for id in a.picked { if a.song.find(id) is .Some(p) { a.clip_regions.push(a.song.tracks[p.0].regions[p.1].clone()) } }
+    }
+}
+fn App.paste(mut a: App) needs { Sh } {
+    if a.recording || a.track >= a.song.tracks.len() { return }
+    if a.clip_notes.len() > 0 {
+        let .Some(p) = a.song.find(a.edit) else { a.tell("Open a region first, then paste the notes."); return }
+        a.keep()
+        let r = a.song.tracks[p.0].regions[p.1].clone()
+        let first: u32 = 4_000_000_000
+        for n in a.clip_notes { first = std.num.min(first, n.at) }
+        let here = std.num.clamp(a.pos.to_i64() - r.at.to_i64(), 0, r.len.to_i64() - 1).to_u32() + r.skip
+        let to = if a.song.snap > 0 { here / a.song.snap * a.song.snap } else { here }
+        a.marks.clear()
+        for n in a.clip_notes { a.marks.push(a.song.tracks[p.0].regions[p.1].notes.len()); a.song.tracks[p.0].regions[p.1].notes.push(Note { at: n.at - first + to, ..n }) }
+        a.changed()
+    } else if a.clip_regions.len() > 0 {
+        let first: u32 = 4_000_000_000
+        for r in a.clip_regions { first = std.num.min(first, r.at) }
+        let sound = a.clip_regions[0].sound()
+        if sound != a.on_mic() { a.tell(if sound { "Choose a microphone track to paste a recording." } else { "Choose an instrument track to paste notes." }); return }
+        a.keep()
+        a.picked.clear()
+        let list = a.clip_regions.clone()
+        for r in move list {
+            if r.sound() != sound { continue }
+            r.id = a.song.fresh()
+            r.at = r.at - first + a.pos.to_u32()
+            a.song.clear_space(a.track, r.at, r.end(), 0)
+            a.picked.push(r.id)
+            a.song.tracks[a.track].regions.push(move r)
+        }
+        a.song.fit()
+        a.changed()
+    }
+}
+fn App.duplicate(mut a: App) {
+    if a.recording || a.picked.len() == 0 { return }
+    let from: u32 = 4_000_000_000
+    let to: u32 = 0
+    for id in a.picked { if a.song.find(id) is .Some(p) { from = std.num.min(from, a.song.tracks[p.0].regions[p.1].at); to = std.num.max(to, a.song.tracks[p.0].regions[p.1].end()) } }
+    if to <= from { return }
+    a.keep()
+    a.picked = a.song.copy_regions(a.picked, to - from)
+    a.changed()
+}
+/// Runs a change on the marked notes, or on all notes of the chosen regions.
+pub fn App.each_note(mut a: App, change: |mut Note| -> ()) {
+    if a.recording { return }
+    let notes_only = a.in_editor()
+    let ids: Vec<u32> = if notes_only { [a.edit] } else if a.picked.len() > 0 { a.picked.clone() } else { [a.edit] }
+    a.keep()
+    for id in ids {
+        let .Some(p) = a.song.find(id) else { continue }
+        for i in 0..a.song.tracks[p.0].regions[p.1].notes.len() {
+            if !notes_only || a.marks.contains(i) { change(mut a.song.tracks[p.0].regions[p.1].notes[i]) }
+        }
+    }
+    a.changed()
+}
+pub fn App.transpose(mut a: App, by: i64) { a.each_note { mut n => n.key = std.num.clamp(n.key.to_i64() + by, 0, 127).to_u32() } }
+fn App.align(mut a: App) {
+    let g = if a.song.snap > 0 { a.song.snap } else { 120 }
+    let swing = if g == 120 || g == 240 { a.song.swing } else { 0.0 }
+    a.each_note { mut n => { let k = (n.at + g / 2) / g; n.at = k * g + if k % 2 == 1 { (g.to_f64() * swing).to_u32() } else { 0 } } }
+}
+/// Runs a change on whole lists of notes: the open region, or every chosen one.
+fn App.each_region(mut a: App, change: |mut Vec<Note>| -> ()) {
+    if a.recording { return }
+    let ids: Vec<u32> = if a.picked.len() > 0 { a.picked.clone() } else { [a.edit] }
+    a.keep()
+    for id in ids {
+        let .Some(p) = a.song.find(id) else { continue }
+        if a.song.tracks[p.0].regions[p.1].sound() { continue }
+        change(mut a.song.tracks[p.0].regions[p.1].notes)
+    }
+    a.marks.clear()
+    a.changed()
+}
+/// Puts a ready part at the playhead's bar, on this track when it fits there, else on a new one, and plays it.
+pub fn App.add_part(mut a: App, move p: Part, inst: u32, bars: u32) needs { Sh } {
+    if a.recording { return }
+    let drums = a.kit(inst)
+    let fits = a.track < a.song.tracks.len() && !a.on_mic() && a.pads() == drums && (!drums || a.inst() == inst || (inst == 62 && a.inst() == 63) || (inst == 63 && a.inst() == 62))
+    if !fits {
+        for i in 0..a.song.tracks.len() { if !fits && !a.song.tracks[i].mic && a.song.tracks[i].inst == inst { a.select_track(i); fits = true } }
+    }
+    a.keep()
+    if !fits {
+        let made = a.song.add_track(a.book.instruments[inst.to_u64()].name, inst, false)
+        let .Some(i) = made else { let _ = a.undo.pop() ?? Song.new(); a.tell("A song has at most 16 tracks."); return }
+        a.let_go()
+        a.track = i
+    }
+    let at = a.pos.to_u32() / BAR * BAR
+    a.swung(mut p)
+    a.place(a.track, at, bars, move p)
+    a.song.fit()
+    let last = a.song.tracks[a.track].regions.len() - 1
+    a.edit = a.song.tracks[a.track].regions[last].id
+    a.picked = [a.edit]; a.marks.clear()
+    a.changed()
+    if !a.playing { a.seek(at.to_f64()); a.play() }
+}
+
+@derive(std.Json) struct Version { n: u32, when: str }
+fn versions(path: str) -> Vec<Version> needs { Sh } { try { std.json.decode<Vec<Version>>(read_file("$path/versions/list.json"))? } catch { _ => [] } }
+fn today() -> str needs { Sh } { let room: Vec<u8> = Vec.filled<u8>(64, 0); let n = Sh.date(mut room).to_u64(); std.text.from_utf8_slice(room.view_of()[0..n]) ?? "" }
+
+// ---- Songs on disk ----------------------------------------------------------------
+
+fn App.fresh_view(mut a: App) {
+    a.undo.clear(); a.redo.clear(); a.picked.clear(); a.marks.clear()
+    a.track = 0; a.edit = 0; a.pos = 0.0; a.sx = 0.0; a.sy = 0.0; a.roll_x = 0.0
+    a.changed()
+    a.edited = false
+    a.reach()
+}
+fn App.start_new(mut a: App) needs { Sh } {
+    if a.playing { a.stop() }
+    a.song = Song.new()
+    let _ = a.song.add_track("Grand Piano", 0, false)
+    Sh.pool_clear()
+    a.sound_saved = 0
+    a.file = ""
+    a.fresh_view()
+    a.seek(0.0)
+}
+pub fn App.start_from(mut a: App, i: u64) needs { Sh } {
+    a.start_new()
+    if i > 0 { a.song = template(i); a.fresh_view(); a.zoom_fit() }
+    a.sheet = 0
+}
+/// A MIDI file becomes a new song.
+fn App.open_midi(mut a: App, path: str) needs { Sh } {
+    let p = bytes(path)
+    let none: Vec<u8> = Vec.filled<u8>(1, 0)
+    let size = Sh.read(p, mut none).to_u64()
+    if size == 0 || size > 20_000_000 { a.tell("This MIDI file could not be read."); return }
+    let room: Vec<u8> = Vec.filled<u8>(size, 0)
+    let _ = Sh.read(p, mut room)
+    let .Some(s) = from_midi(room) else { a.tell("This MIDI file could not be read."); return }
+    a.start_new()
+    a.song = move s
+    a.song.name = file_name(path)
+    a.fresh_view()
+    a.edited = true
+    a.zoom_fit()
+    a.tell("Opened. Choose a track and press Learn to be taught its melody.")
+}
+/// Opens a song folder: song.json, and audio.wav when something was recorded.
+fn App.load(mut a: App, path: str) -> bool needs { Sh } {
+    let text = read_file("$path/song.json")
+    // Look before touching anything: a bad file must not cost the present song.
+    if parse_song(text, a.book.instruments.len().to_u32(), 4_000_000_000).is_none() { return false }
+    if a.playing { a.stop() }
+    Sh.clips([])
+    Sh.pool_clear()
+    let pool = Sh.import_sound(bytes("$path/audio.wav"))
+    let .Some(s) = parse_song(text, a.book.instruments.len().to_u32(), pool) else { return false }
+    a.song = move s
+    a.sound_saved = pool
+    a.fresh_view()
+    a.seek(0.0)
+    true
+}
+fn App.open_path(mut a: App, path: str) needs { Sh } {
+    if is_midi(path) { a.open_midi(path); return }
+    if a.load(path) { a.file = path.clone(); Sh.recent(bytes(path)) } else { a.tell("This is not a Fruit Band song, or it is damaged.") }
+}
+fn App.store(mut a: App, path: str) -> bool needs { Sh } {
+    a.keep_version(path)
+    if !write_file("$path/song.json", std.json.encode(a.song)) { return false }
+    if Sh.pool_used() == 0 { return true }
+    Sh.pool_save(bytes("$path/audio.wav")) == 1
+}
+/// The song as it was saved before, kept inside the song's folder. The newest twenty stay.
+fn App.keep_version(a: App, path: str) needs { Sh } {
+    let old = read_file("$path/song.json")
+    if old.len() == 0 { return }
+    let list = versions(path)
+    let n: u32 = 1
+    for v in list { n = std.num.max(n, v.n + 1) }
+    if !write_file("$path/versions/${n % 20}.json", old) { return }
+    let keep: Vec<Version> = []
+    for v in list { if v.n + 20 > n { keep.push(v.clone()) } }
+    keep.push(Version { n: n, when: today() })
+    let _ = write_file("$path/versions/list.json", std.json.encode(keep))
+}
+fn App.show_versions(mut a: App) needs { Sh } {
+    if a.file.len() == 0 { a.tell("Save the song first. After that every save keeps the one before."); return }
+    let list = versions(a.file)
+    if list.len() == 0 { a.tell("There are no earlier versions yet. Every save keeps the one before."); return }
+    let l = ""
+    for i in 0..list.len() { if i > 0 { l.push("\n") }; l.push("Before ${list[list.len() - 1 - i].when}") }
+    popup(7, rect(a.ui.w / 2.0 - 100.0, TOP + 20.0, 0.0, 0.0), l)
+}
+fn App.bring_back(mut a: App, line: u32) needs { Sh } {
+    let list = versions(a.file)
+    if line.to_u64() >= list.len() { return }
+    let v = list[list.len() - 1 - line.to_u64()].clone()
+    let .Some(s) = parse_song(read_file("${a.file}/versions/${v.n % 20}.json"), a.book.instruments.len().to_u32(), Sh.pool_used()) else { a.tell("That version could not be read."); return }
+    a.keep()
+    a.song = move s
+    a.picked.clear(); a.marks.clear(); a.edit = 0
+    a.changed()
+    a.tell("This is the version from before ${v.when}. Command Z goes back to the newest.")
+}
+fn App.save(mut a: App) needs { Sh } {
+    if a.file.len() == 0 { Sh.save_dialog(101, bytes(a.song.name), bytes("fruitband")); return }
+    let path = a.file.clone()
+    if a.store(path) { a.edited = false; Sh.recent(bytes(path)); a.tell("Saved."); a.go_on() } else { a.then = 0; a.tell("The song could not be saved there. Choose another place.") }
+}
+/// Keeps the present song safe between saves, and across a crash.
+fn App.autosave(mut a: App) needs { Sh } {
+    a.save_at = 0.0
+    if a.recording { a.save_at = a.now + 1.0; return }
+    let _ = write_file("Current/song.json", std.json.encode(a.song))
+    let used = Sh.pool_used()
+    if used != a.sound_saved { if used > 0 { Sh.pool_keep(bytes("Current/audio.wav")) }; a.sound_saved = used }
+    a.pref.file = if a.edited { "*${a.file}" } else { a.file.clone() }
+    let _ = write_file("settings.json", std.json.encode(a.pref))
+}
+/// Asks about unsaved work first. `what`: 1 new, 2 open, 3 open `then_path`, 4 demo.
+fn App.leave_song(mut a: App, what: u32) needs { Sh } {
+    a.then = what
+    if a.edited && a.song.end() > 0 { Sh.ask(106, bytes("Save “${a.song.name}” first?"), bytes("Your changes are lost if you do not save them."), bytes("Save|Don’t Save|Cancel"), bytes("")) } else { a.go_on() }
+}
+fn App.go_on(mut a: App) needs { Sh } {
+    let what = a.then
+    a.then = 0
+    match what {
+        1 => { a.sheet = 1; a.sheet_y = 0.0 }
+        2 => Sh.open_dialog(100, bytes("fruitband,mid,midi"))
+        3 => { let p = a.then_path.clone(); a.open_path(p) }
+        4 => a.start_from(13)
+        _ => ()
+    }
+}
+fn is_midi(p: str) -> bool { let l = lower(p); l.ends_with(".mid") || l.ends_with(".midi") }
+fn file_name(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == 47 { from = i + 1 } }
+    let name = path[from..path.len()].clone()
+    name.replace(".fruitband", "").replace(".midi", "").replace(".mid", "")
+}
+fn App.import_sound(mut a: App, path: str) needs { Sh } {
+    if a.recording { return }
+    let first = Sh.pool_used()
+    let count = Sh.import_sound(bytes(path))
+    if count == 0 { a.tell("This sound file could not be read."); return }
+    if !a.on_mic() {
+        a.keep()
+        let made = a.song.add_track(file_name(path), 0, true)
+        if made is .Some(i) { a.track = i } else { a.tell("A song has at most 16 tracks."); return }
+    } else { a.keep() }
+    let id = a.song.fresh()
+    let len = (count.to_f64() / per_tick(a.song.bpm)).to_u32()
+    let at = a.pos.to_u32()
+    a.song.clear_space(a.track, at, at + len, 0)
+    a.song.tracks[a.track].regions.push(Region { id: id, at: at, len: std.num.max(len, 1), loops: 1, skip: 0, name: file_name(path), notes: [], first: first, count: count })
+    a.song.fit()
+    a.picked = [id]; a.edit = id
+    a.changed()
+}
+
+// ---- The song as a sound file -----------------------------------------------------
+
+/// `only`: a track by its place, or -1 for all. `cut`: a length in seconds with a fade at the end, or 0 for the whole song.
+pub fn App.start_export(mut a: App, path: str, only: i64, cut: u32) needs { Sh } {
+    if a.export.len() > 0 { return }
+    if a.playing { a.stop() }
+    let s = a.song.clone()
+    let seconds = s.end().to_f64() * per_tick(s.bpm) / 48000.0
+    a.cut = cut
+    Sh.bounce_open(if cut > 0 { cut * 48000 } else { ((seconds + 5.0) * 48000.0).to_u32() })
+    a.set_up(true, only)
+    Sh.bounce_words(0, s.flat_notes())
+    Sh.bounce_words(1, s.flat_clips())
+    Sh.bounce_words(2, s.flat_lines())
+    // A cut begins where the cycle begins, so the best part can be chosen.
+    if cut > 0 && s.cycle { Sh.bounce_do(7, 0, 0, 0, 0, s.cycle_a.to_f32(), 0.0, 0.0) }
+    Sh.bounce_do(6, 1, 0, 0, 0, 0.0, 0.0, 0.0)
+    a.export = path.clone()
+    a.export_at = 0.0
+}
+fn App.run_export(mut a: App) needs { Sh } {
+    a.export_at = Sh.bounce_run(24000)
+    if a.export_at < 1.0 { return }
+    let path = std.mem.replace(mut a.export, "")
+    let least = if a.cut > 0 { a.cut * 48000 } else { (a.song.end().to_f64() * per_tick(a.song.bpm)).to_u32() }
+    let good = Sh.bounce_save(bytes(path), least, if a.cut > 0 { 72000 } else { 0 }) == 1
+    if !good { a.jobs.clear(); a.tell("The sound file could not be saved there."); return }
+    if a.jobs.len() > 0 { a.next_job(); return }
+    a.tell("Saved as ${file_name(path)}.")
+    Sh.reveal(bytes(path))
+}
+fn App.next_job(mut a: App) needs { Sh } {
+    let i = a.jobs[0]
+    a.jobs = a.jobs.slice(1, a.jobs.len())
+    if i >= a.song.tracks.len() { a.jobs.clear(); return }
+    a.start_export("${a.job_base} - ${i + 1} ${safe_name(a.song.tracks[i].name)}.wav", i.to_i64(), 0)
+}
+
+// ---- Learning a tune --------------------------------------------------------------
+
+pub fn read_tune(text: str) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for part in text.split(" ") {
+        let two = part.split(":")
+        if two.len() != 2 { continue }
+        out.push(Step { note: (std.num.parse_u64(two[0]) ?? 60).to_u32(), beats: std.num.parse_f64(two[1]) ?? 1.0 })
+    }
+    out
+}
+/// The tune to learn: one from the book, or the person's own.
+pub fn App.tune_steps(a: App) -> Vec<Step> { if a.own_name.len() > 0 { a.own.clone() } else { read_tune(a.book.tunes[a.tune].notes) } }
+/// The melody of the open region, for learning: its highest notes, one after another.
+fn App.learn_region(mut a: App) needs { Sh } {
+    a.stop_tune()
+    let id = if a.song.find(a.edit).is_some() { a.edit } else if a.track < a.song.tracks.len() && a.song.tracks[a.track].regions.len() > 0 { a.song.tracks[a.track].regions[0].id } else { 0 }
+    let .Some(p) = a.song.find(id) else { a.tell("Click a region with notes first, then choose this again."); return }
+    let r = a.song.tracks[p.0].regions[p.1].clone()
+    if r.notes.len() == 0 || a.kit(a.song.tracks[p.0].inst) { a.tell("Choose a region with a melody. This one has none."); return }
+    let list = r.notes.clone()
+    list.sort_by { x, y => x.at.cmp(y.at) }
+    let out: Vec<Step> = []
+    let at: Vec<u32> = []
+    for n in list {
+        let k = out.len()
+        if k > 0 && n.at < at[k - 1] + 40 { if n.key > out[k - 1].note { out[k - 1].note = n.key }; continue }
+        if k > 0 { out[k - 1].beats = (n.at - at[k - 1]).to_f64() / 480.0 }
+        out.push(Step { note: n.key, beats: n.dur.to_f64() / 480.0 })
+        at.push(n.at)
+    }
+    a.own = move out
+    a.own_name = r.name.clone()
+    a.follow_first()
+}
+fn App.follow_first(mut a: App) { a.at_step = 0; a.steps = a.own.clone(); a.follow() }
+/// Notes a person found somewhere and typed or pasted: letters, swaras, or the keys to press.
+fn App.learn_text(mut a: App, text: str) needs { Sh } {
+    a.stop_tune()
+    match notes_from(text, a.song.root, false) {
+        .Err(e) => a.tell("“$e” is not a note. Write notes such as C4 D4 E4:2, or Sa Re Ga.")
+        .Ok(list) => {
+            if list.len() == 0 { return }
+            a.own = [Step { note: n.key, beats: n.dur.to_f64() / 480.0 } for n in list]
+            a.own_name = "My notes"
+            a.follow_first()
+        }
+    }
+}
+pub fn App.stop_tune(mut a: App) needs { Sh } { a.learning = false; a.listening = false; a.release(5000); a.at_step = 0 }
+pub fn App.start_tune(mut a: App, listen: bool) needs { Sh } {
+    a.stop_tune()
+    if a.playing { a.stop() }
+    if a.on_mic() || a.pads() { a.new_track(0, false) }
+    if a.pref.keys == 2 { a.pref.keys = 0 }
+    a.steps = a.tune_steps()
+    a.follow()
+    a.learning = !listen
+    a.listening = listen
+    a.listen_at = a.now + 0.25
+}
+/// Moves the hands to the octave where the next notes of the tune are.
+fn App.follow(mut a: App) {
+    if a.at_step >= a.steps.len() { return }
+    let n = a.steps[a.at_step].note
+    if n >= a.base() && n < a.base() + 18 { return }
+    let best: u32 = a.pref.octave
+    let most: u32 = 0
+    for o in 0u32..8u32 {
+        let from = 12 * (o + 1)
+        let k: u32 = 0
+        for i in a.at_step..a.steps.len() { if a.steps[i].note < from || a.steps[i].note >= from + 18 { break }; k += 1 }
+        if k > most { most = k; best = o }
+    }
+    a.pref.octave = best
+}
+fn App.run_tune(mut a: App) needs { Sh } {
+    if a.now < a.listen_at { return }
+    a.release(5000)
+    if a.listen_note == 1 { a.listen_note = 0; a.at_step += 1; a.follow(); a.listen_at = a.now + 0.03; return }
+    if a.at_step >= a.steps.len() { a.stop_tune(); return }
+    let s = a.steps[a.at_step]
+    a.strike(5000, s.note, 0.7)
+    a.listen_note = 1
+    a.listen_at = a.now + s.beats * 60.0 / (if a.own_name.len() > 0 { a.song.bpm } else { a.book.tunes[a.tune].bpm }).to_f64() - 0.03
+}
+
+// ---- Commands ---------------------------------------------------------------------
+
+pub fn App.command(mut a: App, id: u32) needs { Sh } {
+    match id {
+        1 => a.leave_song(1)
+        2 => a.leave_song(2)
+        3 => a.save()
+        4 => Sh.save_dialog(101, bytes(a.song.name), bytes("fruitband"))
+        5 | 6 => { if a.song.end() == 0 { a.tell("There is nothing to save as sound yet. Record or write something first."); return }; Sh.save_dialog(102, bytes(a.song.name), bytes(if id == 5 { "wav" } else { "m4a" })) }
+        9 => a.show_versions()
+        80 | 81 | 82 | 83 | 84 => {
+            if a.song.end() == 0 { a.tell("There is nothing to save yet. Record or write something first."); return }
+            a.cut = if id == 80 { 15 } else if id == 81 { 30 } else if id == 82 { 60 } else { 0 }
+            if id == 84 { Sh.save_dialog(108, bytes(a.song.name), bytes("mid")) } else if id == 83 { Sh.save_dialog(109, bytes("${a.song.name} tracks"), bytes("wav")) } else { Sh.save_dialog(110, bytes("${a.song.name} ${a.cut} seconds"), bytes("wav,m4a")) }
+        }
+        7 => Sh.open_dialog(103, bytes("audio"))
+        8 => a.leave_song(4)
+        10 => a.swap(true)
+        11 => a.swap(false)
+        12 => { a.copy_chosen(); a.delete() }
+        13 => a.copy_chosen()
+        14 => a.paste()
+        15 => a.duplicate()
+        16 => a.delete()
+        17 => a.select_all()
+        18 => {
+            if a.recording { return }
+            a.keep()
+            let ids = a.picked.clone()
+            let cut = false
+            for x in ids { if a.song.split(x, a.pos.to_u32()) { cut = true } }
+            if cut { a.changed() } else { let _ = a.undo.pop() ?? Song.new(); a.tell("Choose a region and put the playhead inside it, then split.") }
+        }
+        19 => a.align()
+        20 => a.transpose(1)
+        21 => a.transpose(-1)
+        22 => a.transpose(12)
+        23 => a.transpose(-12)
+        25 => { let (root, steps) = (a.song.root, a.book.scales[a.song.scale.to_u64()].steps.clone()); a.each_region { mut l => for i in 0..l.len() { l[i].key = to_scale(l[i].key, root, steps) } } }
+        26 | 27 | 28 => { let g = if a.song.snap > 0 { a.song.snap } else { 120 }; a.each_region { mut l => l = arpeggio(l, g, id - 26) } }
+        29 => { let seed = (a.now * 1000.0).to_u64().to_u32(); a.each_region { mut l => loosen(mut l, seed) } }
+        36 => a.each_note { mut n => n.vel = std.num.min(n.vel + 12, 127) }
+        37 => a.each_note { mut n => n.vel = std.num.max(n.vel, 24) - 12 }
+        24 => { if a.picked.len() > 0 { if a.song.find(a.picked[0]) is .Some(p) { Sh.ask(105, bytes("Name of this region"), bytes(""), bytes("OK|Cancel"), bytes(a.song.tracks[p.0].regions[p.1].name)) } } }
+        30 => a.new_track(0, false)
+        31 => a.new_track(62, false)
+        32 => a.new_track(0, true)
+        33 => a.double_track()
+        34 => a.drop_track()
+        35 => { if a.track < a.song.tracks.len() { Sh.ask(104, bytes("Name of this track"), bytes(""), bytes("OK|Cancel"), bytes(a.song.tracks[a.track].name)) } }
+        40 => a.play()
+        41 => a.record()
+        42 => {
+            // To the start of the cycle first; from there, or before it, to the very start.
+            let from = a.song.cycle_a.to_f64()
+            a.seek(if a.song.cycle && a.pos > from + 1.0 { from } else { 0.0 })
+            a.show_line = true
+        }
+        43 => { a.song.cycle = !a.song.cycle; a.changed() }
+        44 => { a.song.metro = !a.song.metro; a.changed() }
+        45 => { a.song.count_in = !a.song.count_in; a.changed() }
+        46 => Sh.ask(107, bytes("Tempo"), bytes("Beats a minute, from 30 to 240."), bytes("OK|Cancel"), bytes("${a.song.bpm}"))
+        50 => a.pref.library = !a.pref.library
+        51 => a.pref.bottom = !a.pref.bottom
+        52 | 53 | 54 | 55 => { a.pref.bottom = true; a.pref.tab = if id == 55 { TAB_LEARN } else { id - 52 } }
+        63 => { a.pref.bottom = true; a.pref.tab = TAB_IDEAS }
+        64 => a.pref.lines = !a.pref.lines
+        65 => { a.sheet = if a.sheet == 3 { 0 } else { 3 }; a.look_at_agents() }
+        71 => a.sheet = if a.sheet == 2 { 0 } else { 2 }
+        56 => a.zoom_to(1.4)
+        57 => a.zoom_to(0.714)
+        58 => a.zoom_fit()
+        59 => { a.pref.library = true; Sh.field_focus(1) }
+        60 | 61 | 62 => { a.pref.theme = id - 60; a.set_theme() }
+        70 => a.help = !a.help
+        _ => ()
+    }
+    a.save_at = std.f64.max(a.save_at, a.now + 0.6)
+}
+fn App.select_all(mut a: App) {
+    if a.pref.bottom && a.pref.tab == TAB_EDIT && a.marks.len() > 0 {
+        if a.song.find(a.edit) is .Some(p) { a.marks = [i for i in 0..a.song.tracks[p.0].regions[p.1].notes.len()] }
+        return
+    }
+    a.picked.clear()
+    for t in a.song.tracks { for r in t.regions { a.picked.push(r.id) } }
+}
+fn App.zoom_to(mut a: App, by: f32) {
+    // Keep the playhead where it is on the screen.
+    let x = a.pos.to_f32() / BAR.to_f32()
+    let old = a.pref.zoom.to_f32()
+    let new = std.f32.clamp(old * by, 12.0, 900.0)
+    a.pref.zoom = new.to_f64()
+    a.sx = std.f32.max(a.sx + x * (new - old), 0.0)
+}
+fn App.zoom_fit(mut a: App) {
+    let bars = std.num.max(bars_of(a.song.end()), 4) + 1
+    a.pref.zoom = std.f64.clamp(a.lane_width().to_f64() / bars.to_f64(), 12.0, 900.0)
+    a.sx = 0.0
+}
+fn App.set_theme(mut a: App) needs { Sh } { a.dark = Sh.theme(a.pref.theme) == 1; a.ui.c = colors(a.dark) }
+
+fn App.answer(mut a: App, tag: u32, button: u32, text: str) needs { Sh } {
+    match tag {
+        100 => { if button == 1 { a.open_path(text) } }
+        101 => { if button == 1 { a.song.name = file_name(text); a.file = text.clone(); a.save() } else { a.then = 0 } }
+        102 => { if button == 1 { a.start_export(text, -1, 0) } }
+        108 => { if button == 1 { if Sh.write(bytes(text), to_midi(a.song)) == 1 { a.tell("Saved as ${file_name(text)}."); Sh.reveal(bytes(text)) } else { a.tell("The file could not be saved there.") } } }
+        109 => { if button == 1 { a.job_base = text.replace(".wav", ""); a.jobs = [i for i in 0..a.song.tracks.len() if a.song.tracks[i].regions.len() > 0]; if a.jobs.len() > 0 { a.next_job() } } }
+        110 => { if button == 1 { a.start_export(text, -1, a.cut) } }
+        111 => { if button == 1 && text.trim().len() > 0 { a.learn_text(text) } }
+        901 => { let was = a.agent_busy; a.agent_busy = 99; a.look_at_agents(); a.tell(if button == 0 && was < a.agents.len() && a.agents[was] != 2 { "Fruit Band was taken out of ${AGENTS[was].name}." } else if button == 0 { "Connected. Start a new session in the agent to use it." } else { "The agent's own command did not work. Use “Copy setup” and add it by hand." }) }
+        103 => { if button == 1 { a.import_sound(text) } }
+        104 => { if button == 1 && text.len() > 0 { a.keep(); a.song.tracks[a.track].name = text.clone(); a.changed() } }
+        105 => { if button == 1 && text.len() > 0 && a.picked.len() > 0 { if a.song.find(a.picked[0]) is .Some(p) { a.keep(); a.song.tracks[p.0].regions[p.1].name = text.clone(); a.changed() } } }
+        106 => { if button == 1 { a.save() } else if button == 2 { a.go_on() } else { a.then = 0 } }
+        107 => { if button == 1 { let v = std.num.parse_u64(text.trim()) ?? 0; if v >= 30 && v <= 240 { a.keep(); a.song.set_tempo(v.to_u32()); a.changed() } else { a.tell("The tempo must be a number from 30 to 240.") } } }
+        900 => { if button == 1 { a.record() } else { a.tell("Without the microphone only instruments can be recorded.") } }
+        _ => ()
+    }
+}
+fn App.picked_from_menu(mut a: App, tag: u32, line: u32) needs { Sh } {
+    match tag {
+        1 => { if line < 3 { a.command(30 + line) } else { a.command(7) } }
+        2 => { a.song.root = line; a.changed() }
+        3 => { a.song.scale = line; a.changed() }
+        4 => { let g: [u32; 5] = [0, 240, 120, 60, 160]; a.song.snap = g[std.num.min(line, 4).to_u64()]; a.changed() }
+        5 => {
+            let n = a.book.tunes.len().to_u32()
+            if line < n { a.stop_tune(); a.own_name = ""; a.tune = line.to_u64() } else if line == n + 1 { a.learn_region() } else if line == n + 2 { Sh.ask(111, bytes("Your notes"), bytes("Letters such as C4 D4 E4:2 (two beats), or Sa Re Ga Ma. A MIDI file from the internet can be opened with File, Open, and learned too."), bytes("OK|Cancel"), bytes("C4 D4 E4 F4 G4:2")) }
+        }
+        6 => { let c: [u32; 9] = [5, 6, 0, 80, 81, 82, 0, 83, 84]; if line < 9 { a.command(c[line.to_u64()]) } }
+        7 => a.bring_back(line)
+        8 => { let l = a.song.takes_of(a.edit); if line.to_u64() < l.len() { a.keep(); let id = a.song.swap_take(a.edit, l[line.to_u64()]); a.edit = id; a.picked = [id]; a.changed() } }
+        9 => { let g: [f64; 5] = [0.0, 0.15, 0.25, 0.35, 0.5]; if line < 5 { a.keep(); a.song.swing = g[line.to_u64()]; a.changed() } }
+        10 => { let c: [u32; 14] = [19, 29, 25, 0, 26, 27, 28, 0, 36, 37, 0, 20, 21, 0]; if line < 14 { a.command(c[line.to_u64()]) } }
+        11 => { if line.to_u64() < LOOKS.len() && a.track < a.song.tracks.len() { a.keep(); a.song.tracks[a.track].wear(line.to_u64()); a.changed() } }
+        12 => { let g: [f64; 6] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0]; if line < 6 { a.keep(); a.song.echo_beats = g[line.to_u64()]; a.changed() } }
+        20 => { let c: [u32; 11] = [18, 15, 0, 13, 14, 0, 19, 22, 23, 24, 16]; if line < 11 { a.command(c[line.to_u64()]) } }
+        21 => { let c: [u32; 3] = [35, 33, 34]; if line < 3 { a.command(c[line.to_u64()]) } }
+        _ => ()
+    }
+}
+
+fn on(b: bool) -> str { if b { "1" } else { "0" } }
+fn can(b: bool) -> str { if b { "0" } else { "2" } }
+fn menu_text(a: App) -> str {
+    let some = a.picked.len() > 0 || a.marks.len() > 0
+    let p = a.pref.clone()
+    let s = "-\n65|Settings…|cmd+,|0\n#File\n1|New|cmd+n|0\n2|Open…|cmd+o|0\n8|Open the Demo Song||0\n-\n3|Save|cmd+s|0\n4|Save As…|cmd+shift+s|0\n9|Earlier Versions…||0\n-\n7|Add a Sound File…|cmd+shift+i|0\n5|Save as Sound, WAV…|cmd+e|0\n6|Save as Sound, M4A…|cmd+shift+e|0\n-\n80|First 15 Seconds, for a Video…||0\n81|First 30 Seconds…||0\n82|First 60 Seconds…||0\n83|Every Track as Its Own File…||0\n84|Notes as MIDI…||0\n"
+    s.push("#Edit\n10|Undo|cmd+z|${can(a.undo.len() > 0)}\n11|Redo|cmd+shift+z|${can(a.redo.len() > 0)}\n-\n12|Cut|cmd+x|0\n13|Copy|cmd+c|0\n14|Paste|cmd+v|0\n16|Delete||${can(some)}\n17|Select All|cmd+a|0\n-\n15|Duplicate|cmd+d|${can(a.picked.len() > 0)}\n18|Split at the Playhead|cmd+t|${can(a.picked.len() > 0)}\n19|Line Up with the Beat|cmd+u|0\n25|Move Notes into the Key||0\n29|Make It More Human||0\n26|Arpeggio Up||0\n27|Arpeggio Down||0\n28|Arpeggio Up and Down||0\n20|Half a Step Up||0\n21|Half a Step Down||0\n22|Octave Up||0\n23|Octave Down||0\n24|Rename Region…||${can(a.picked.len() > 0)}\n")
+    s.push("#Track\n30|New Instrument Track|cmd+opt+s|0\n31|New Drum Track|cmd+opt+u|0\n32|New Microphone Track|cmd+opt+a|0\n-\n33|Duplicate Track|cmd+opt+d|0\n35|Rename Track…||0\n34|Delete Track|cmd+delete|0\n")
+    s.push("#Play\n40|Play or Stop (Space)||0\n41|Record|cmd+r|${on(a.recording)}\n42|Go to the Start (Return)||0\n46|Tempo…||0\n-\n43|Cycle|cmd+l|${on(a.song.cycle)}\n44|Metronome|cmd+k|${on(a.song.metro)}\n45|Count-in|cmd+shift+k|${on(a.song.count_in)}\n")
+    s.push("#View\n50|Instruments|cmd+opt+i|${on(p.library)}\n51|Lower Panel|cmd+opt+p|${on(p.bottom)}\n59|Find an Instrument|cmd+f|0\n-\n52|Keyboard|cmd+1|${on(p.bottom && p.tab == 0)}\n53|Editor|cmd+2|${on(p.bottom && p.tab == 1)}\n54|Mixer|cmd+3|${on(p.bottom && p.tab == 2)}\n55|Learn|cmd+4|${on(p.bottom && p.tab == TAB_LEARN)}\n63|Ideas|cmd+5|${on(p.bottom && p.tab == TAB_IDEAS)}\n64|Volume Lines|cmd+opt+l|${on(p.lines)}\n-\n56|Zoom In|cmd+=|0\n57|Zoom Out|cmd+-|0\n58|Show the Whole Song|cmd+0|0\n-\n60|Colours: Follow the Mac||${on(p.theme == 0)}\n61|Colours: Light||${on(p.theme == 1)}\n62|Colours: Dark||${on(p.theme == 2)}\n#Window\n#Help\n71|Guides…||0\n70|Keyboard Shortcuts|cmd+/|0\n")
+    s
+}
+
+// ---- Events -----------------------------------------------------------------------
+
+const MODS_AT: [u32; 6] = [20, 21, 23, 22, 26, 28]
+pub fn App.shift_octave(mut a: App, by: i64) needs { Sh } { a.let_go(); a.pref.octave = std.num.clamp(a.pref.octave.to_i64() + by, 0, 7).to_u32(); a.save_at = a.now + 0.6 }
+/// The hands' controls as they were at first.
+pub fn App.reset_keys(mut a: App) needs { Sh } {
+    a.let_go()
+    a.pref.octave = 4
+    a.pref.touch = 0.75
+    a.set_mod(0)
+    a.pedal_lock = false
+    a.set_pedal(false)
+    a.save_at = a.now + 0.6
+}
+/// Every setting as at the first start. The song, the agents' permission and what was learnt stay.
+pub fn App.reset_settings(mut a: App) needs { Sh } {
+    let p = first_pref()
+    p.file = a.pref.file.clone()
+    p.agents = a.pref.agents
+    p.seen = a.pref.seen
+    a.pref = p
+    a.reset_keys()
+    a.song.metro = true
+    a.song.count_in = true
+    a.send_setup = true
+    a.command(60)
+    a.tell("The settings are as they were at first.")
+}
+pub fn App.shift_touch(mut a: App, by: f64) { a.pref.touch = std.f64.clamp(a.pref.touch + by, 0.1, 1.0); a.save_at = a.now + 0.6 }
+pub fn App.set_mod(mut a: App, k: u32) needs { Sh } { a.mod = k; Sh.send(17, 0, 0, 0, 0, k.to_f32() / 5.0, 0.0, 0.0) }
+/// The playhead, a bar back or on.
+fn App.step_bar(mut a: App, by: i64) needs { Sh } {
+    let bar = (a.pos / BAR.to_f64()).to_i64()
+    let inside = a.pos - bar.to_f64() * BAR.to_f64() > 240.0
+    a.seek((std.num.max(if by < 0 && inside { bar } else { bar + by }, 0) * BAR.to_i64()).to_f64())
+    a.show_line = true
+}
+
+fn App.key(mut a: App, code: u32, again: bool, mods: u32) needs { Sh } {
+    if mods & 8 != 0 || mods & 2 != 0 { return }
+    if a.sheet > 0 { if code == 53 { a.sheet = 0 }; return }
+    if a.help { if code == 53 || code == 36 || code == 49 { a.help = false }; return }
+    if code == 123 || code == 124 || code == 43 || code == 47 { a.step_bar(if code == 123 || code == 43 { -1 } else { 1 }); return }
+    if again { return }
+    if code == 115 || code == 36 { a.command(42); return }
+    // The rows of controls around the notes, where GarageBand has them.
+    if !a.on_mic() {
+        if code == 6 || code == 7 { if !a.pads() { a.shift_octave(if code == 6 { -1 } else { 1 }) }; return }
+        if code == 8 || code == 9 { a.shift_touch(if code == 8 { -0.08 } else { 0.08 }); return }
+        if a.layout() == 0 {
+            if code == 18 || code == 19 { a.bent = if code == 18 { -1 } else { 1 }; Sh.send(4, 0, 0, 0, 0, a.bent.to_f32() * 2.0, 0.0, 0.0); return }
+            for i in 0..6u64 { if MODS_AT[i] == code { a.set_mod(i.to_u32()); return } }
+        }
+    }
+    match code {
+        49 => a.play()
+        36 | 76 => a.command(42)
+        42 | 15 if code == 42 || a.layout() != 1 => a.record()
+        48 => a.set_pedal(true)
+        51 | 117 => a.delete()
+        53 => { a.picked.clear(); a.marks.clear(); if a.learning || a.listening { a.stop_tune() } }
+        126 => { if a.track > 0 { a.select_track(a.track - 1) } }
+        125 => { if a.track + 1 < a.song.tracks.len() { a.select_track(a.track + 1) } }
+        _ => {
+            let notes = notes_for(code, a.layout(), a.base(), a.song.root, a.book.scales[a.song.scale.to_u64()].steps)
+            a.release(code)
+            let extra: f32 = if mods & 1 != 0 { 0.22 } else { 0.0 }
+            for n in notes { a.strike(code, n, a.pref.touch.to_f32() + extra) }
+        }
+    }
+}
+
+/// Takes in one event. Returns true when the screen should be drawn before the next one.
+fn App.take(mut a: App, e: Ev) -> bool needs { Sh } {
+    let k = e.kind
+    if k == MOVE { a.ui.mx = e.x; a.ui.my = e.y; return false }
+    if k == WHEEL { a.ui.mx = e.x; a.ui.my = e.y; a.ui.wheel_x += e.z; a.ui.wheel_y += e.w; a.ui.mods = e.c; return false }
+    // While a sound file is being written the song holds still.
+    if a.export.len() > 0 && (k == KEY || k == MENU || k == POPUP || k == DIALOG || k == OPEN) && !(k == DIALOG && e.a >= 900) { return false }
+    if k == PINCH { a.ui.pinch += e.z; return false }
+    if k == KEYUP {
+        if e.a == 48 { a.set_pedal(a.pedal_lock) } else if (e.a == 18 || e.a == 19) && a.layout() == 0 { a.bent = 0; Sh.send(4, 0, 0, 0, 0, 0.0, 0.0, 0.0) } else { a.release(e.a) }
+        return false
+    }
+    match k {
+        DOWN => { a.ui.mx = e.x; a.ui.my = e.y; a.ui.mods = e.c; a.ui.clicks = e.b; if e.a == 1 { a.ui.right = true } else { a.ui.down = true; a.ui.pressed = true; a.ui.press_x = e.x; a.ui.press_y = e.y } }
+        UP => { a.ui.mx = e.x; a.ui.my = e.y; if e.a == 0 { a.ui.down = false; a.ui.released = true } }
+        KEY => a.key(e.a, e.b == 1, e.c)
+        SIZE => { a.ui.w = e.x; a.ui.h = e.y }
+        MENU => a.command(e.a)
+        POPUP => a.picked_from_menu(e.a, e.b)
+        MIDI => {
+            let from = 2000 + e.b
+            if e.a == 9 && e.c > 0 { a.release(from); let n = if a.pads() { (e.b + 144 - 36) % 12 } else { e.b }; a.strike(from, n, e.c.to_f32() / 127.0) }
+            else if e.a == 8 || e.a == 9 { a.release(from) }
+            else if e.a == 11 && e.b == 64 { a.set_pedal(e.c >= 64) }
+            else if e.a == 11 && e.b == 1 { a.mod = (e.c * 5 + 63) / 127; Sh.send(17, 0, 0, 0, 0, e.c.to_f32() / 127.0, 0.0, 0.0) }
+            else if e.a == 14 { Sh.send(4, 0, 0, 0, 0, ((e.c * 128 + e.b).to_f32() - 8192.0) / 4096.0, 0.0, 0.0) }
+        }
+        FIELD => { a.find = event_text(); a.lib_y = 0.0 }
+        FIELD_END => { let list = a.found(); if list.len() > 0 && a.find.len() > 0 { a.choose(list[0]) } }
+        BLUR => a.let_go()
+        PRESS => a.ui.poke = e.a
+        ADJUST => { a.ui.nudge = e.a; a.ui.nudge_by = e.x }
+        OPEN => { let p = event_text(); if is_midi(p) || p.ends_with(".fruitband") || p.ends_with(".fruitband/") { a.then_path = move p; a.leave_song(3) } else { a.import_sound(p) } }
+        DIALOG => { let t = event_text(); a.answer(e.a, e.b, t) }
+        ENGINE => { Sh.engine_reset(); a.playing = false; a.recording = false; a.send_setup = true; a.send_notes = true; a.tell("The sound engine started again. Your song is safe.") }
+        QUIT => { if a.recording { a.stop() }; a.autosave(); a.done = true }
+        THEME => a.set_theme()
+        AGENT => a.serve_agent()
+        DEVICES => { a.device = device_name(); let n = Sh.midi_count(); if n > a.midi { a.tell("MIDI keyboard connected.") }; a.midi = n; a.send_setup = true }
+        MODS => a.ui.mods = e.c
+        _ => ()
+    }
+    true
+}
+
+fn device_name() -> str needs { Sh } { let room: Vec<u8> = Vec.filled<u8>(256, 0); let n = Sh.device(mut room).to_u64(); std.text.from_utf8_slice(room.view_of()[0..n]) ?? "" }
+fn App.serve_agent(mut a: App) needs { Sh } {
+    let none: Vec<u8> = Vec.filled<u8>(1_000_000, 0)
+    let n = Sh.agent_take(mut none).to_u64()
+    if n == 0 { return }
+    let r = if !a.pref.agents { wrong_now() } else { a.serve(std.text.from_utf8_slice(none.view_of()[0..n]) ?? "") }
+    a.served += 1
+    Sh.agent_reply(bytes(if r.bad { "-${r.text}" } else { "+${r.text}" }))
+}
+fn wrong_now() -> Told { Told { text: "Agents are switched off in Settings.", bad: true } }
+
+/// Reads what the engine is doing.
+fn App.look(mut a: App) needs { Sh } {
+    let st: Vec<f32> = Vec.filled<f32>(34, 0.0)
+    Sh.status(mut st)
+    for i in 0..4u64 { a.loud[i] = st[30 + i] }
+    for i in 0..22u64 { a.levels[i] = std.f32.max(st[i + 8], a.levels[i] * 0.84) ; if a.levels[i] < 0.002 { a.levels[i] = 0.0 } }
+    if a.now - a.asked < 0.08 { return }
+    a.pos = st[0].to_f64()
+    if a.playing && st[1] == 0.0 {
+        // The song came to its end by itself.
+        a.playing = false
+        if a.recording { a.recording = false; a.finish_take() }
+    }
+    if a.recording && !a.rec_mic && a.now - a.rec_seen > 0.06 { a.rec_seen = a.now; a.taken = a.new_notes() }
+}
+fn App.busy(a: App) -> bool {
+    if a.playing || a.listening || a.export.len() > 0 || a.held.len() > 0 || a.drag == D_HEAD { return true }
+    for v in a.levels { if v > 0.0 { return true } }
+    false
+}
+
+fn first_pref() -> Pref { Pref { octave: 4, touch: 0.75, library: true, bottom: true, tab: TAB_KEYS, theme: 0, zoom: 72.0, height: 320.0, file: "" } }
+
+fn open_app() -> App needs { Sh } {
+    let room: Vec<u8> = Vec.filled<u8>(65536, 0)
+    let n = Sh.book(mut room).to_u64()
+    let text = std.text.from_utf8_slice(room.view_of()[0..n]) ?? ""
+    let book = try { std.json.decode<Book>(text)? } catch { _ => Book { instruments: [], scales: [], tunes: [] } }
+    let saved = read_file("settings.json")
+    let pref = try { std.json.decode<Pref>(saved)? } catch { _ => first_pref() }
+    pref.octave = std.num.min(pref.octave, 7)
+    pref.tab = std.num.min(pref.tab, 4)
+    pref.zoom = std.f64.clamp(pref.zoom, 12.0, 900.0)
+    let file = pref.file.clone()
+    let a = App { ui: Ui.new(true), song: Song.new(), book: move book, pref: move pref }
+    a.now = Sh.now()
+    a.set_theme()
+    a.device = device_name()
+    for i in 0..a.book.instruments.len() { a.real += Sh.real(i.to_u32()) }
+    if a.pref.agents { let _ = Sh.agents(1) }
+    if a.load("Current") {
+        a.edited = file.starts_with("*")
+        a.file = file.replace("*", "")
+    } else {
+        a.song = demo()
+        a.fresh_view()
+        a.sheet = 2
+    }
+    a
+}
+
+@export("swara_app")
+pub fn swara_app() -> u32 { provide { Sh } { run_app() } }
+
+fn run_app() -> u32 needs { Sh } {
+    let a = open_app()
+    let e = Ev { kind: 0, a: 0, b: 0, c: 0, x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+    // What a press changes shows on the next frame, so one follows at once.
+    let again = false
+    while !a.done {
+        let wait: u32 = if a.export.len() > 0 { 0 } else if again { 1 } else if a.busy() { 14 } else if a.toast.len() > 0 || a.save_at > 0.0 { 100 } else { 400 }
+        let got = Sh.next(mut e, wait)
+        a.now = Sh.now()
+        again = false
+        while got == 1 {
+            if e.kind != MOVE { again = true }
+            if a.take(e) || a.done { break }
+            got = Sh.next(mut e, 0)
+        }
+        a.look()
+        if a.listening { a.run_tune() }
+        if a.export.len() > 0 { a.run_export() }
+        if a.toast.len() > 0 && a.now > a.toast_until { a.toast = "" }
+        a.frame()
+        a.sync()
+        if a.save_at > 0.0 && a.now > a.save_at && a.drag == 0 { a.autosave() }
+        let m = menu_text(a)
+        if m != a.menu_was { Sh.menus(bytes(m)); a.menu_was = move m }
+        let t = "${a.song.name}${if a.edited { "*" } else { "" }}"
+        if t != a.title_was { Sh.title(bytes(a.song.name), bytes(a.file), if a.edited { 1 } else { 0 }); a.title_was = move t }
+    }
+    1
+}

@@ -1,0 +1,155 @@
+/// The local MCP server: an AI agent starts this same program with --mcp and talks to it in JSON, one message a line.
+/// It hands every tool call to the running app, and it changes nothing by itself. Also: adding the server to an agent's settings.
+namespace studio
+
+/// Where the value of `key` stands in the object that starts at `at`. Only looks one level deep.
+pub fn member(t: str, at: u64, key: str) -> Option<(u64, u64)> {
+    let i = at
+    while i < t.len() && t.byte(i) != 123 { if t.byte(i) > 32 { return .None }; i += 1 }
+    i += 1
+    loop {
+        while i < t.len() && (t.byte(i) <= 32 || t.byte(i) == 44) { i += 1 }
+        if i >= t.len() || t.byte(i) != 34 { return .None }
+        let k0 = i
+        i = past(t, i)
+        let name = t[k0..i].clone()
+        while i < t.len() && (t.byte(i) <= 32 || t.byte(i) == 58) { i += 1 }
+        let v0 = i
+        i = past(t, i)
+        if i <= v0 { return .None }
+        if name == "\"$key\"" { return .Some((v0, i)) }
+    }
+}
+/// The end of the JSON value that starts at `at`.
+fn past(t: str, at: u64) -> u64 {
+    let i = at
+    let depth: u32 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        if c == 34 {
+            i += 1
+            while i < t.len() && t.byte(i) != 34 { if t.byte(i) == 92 { i += 1 }; i += 1 }
+            i += 1
+            if depth == 0 { return std.num.min(i, t.len()) }
+            continue
+        }
+        if c == 123 || c == 91 { depth += 1 } else if c == 125 || c == 93 { if depth == 0 { return i }; depth -= 1; if depth == 0 { return i + 1 } } else if depth == 0 && (c == 44 || c <= 32) { return i }
+        i += 1
+    }
+    t.len()
+}
+fn text_member(t: str, at: u64, key: str) -> str {
+    let .Some(s) = member(t, at, key) else { return "" }
+    try { std.json.decode<str>(t[s.0..s.1])? } catch { _ => "" }
+}
+
+const TOOLS: str = "[{\"name\":\"song_read\",\"description\":\"Read the song that is open in Fruit Band as text: tempo, key, tracks, and every region with its notes. Read before you edit.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"track\":{\"type\":\"integer\",\"description\":\"Only this track, from 1. Leave out for the whole song.\"}}},\"annotations\":{\"readOnlyHint\":true}},{\"name\":\"instruments\",\"description\":\"List the instruments with their numbers, ranges and drum pads.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"find\":{\"type\":\"string\",\"description\":\"A word such as flute, India or drums. Leave out to list all.\"}}},\"annotations\":{\"readOnlyHint\":true}},{\"name\":\"song_edit\",\"description\":GRAMMAR,\"inputSchema\":{\"type\":\"object\",\"properties\":{\"commands\":{\"type\":\"string\",\"description\":\"The commands, one a line. All of them are one step to undo; if one is wrong, none is applied.\"}},\"required\":[\"commands\"]}},{\"name\":\"song_undo\",\"description\":\"Take back the last change to the song.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"song_play\",\"description\":\"Play or stop the song on the user's speakers.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"play\",\"stop\"]},\"bar\":{\"type\":\"integer\",\"description\":\"Start from this bar.\"}}}},{\"name\":\"song_export\",\"description\":\"Save the song as a file in the user's Music folder, under Fruit Band, and return its path.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"format\":{\"type\":\"string\",\"enum\":[\"wav\",\"m4a\",\"mid\"]}}}}]"
+
+fn reply(id: str, body: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$body}" }
+fn refuse(id: str, code: str, say: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(say)}}}" }
+
+/// The answer to one message, or nothing when none is due. `call` reaches the running app.
+pub fn answer_to(t: str, call: |str| -> Option<str>) -> str {
+    let good = try { let _ = std.json.format_pretty(t)?; true } catch { _ => false }
+    if !good { return refuse("null", "-32700", "This is not JSON.") }
+    let id = if member(t, 0, "id") is .Some(s) { t[s.0..s.1].clone() } else { "" }
+    let method = text_member(t, 0, "method")
+    if method.len() == 0 { return if id.len() > 0 && member(t, 0, "result").is_none() && member(t, 0, "error").is_none() { refuse(id, "-32600", "The method is missing.") } else { "" } }
+    if id.len() == 0 { return "" }
+    let params = member(t, 0, "params")
+    let at = if params is .Some(s) { s.0 } else { t.len() }
+    match method {
+        "initialize" => {
+            let want = text_member(t, at, "protocolVersion")
+            let known = want == "2024-11-05" || want == "2025-03-26" || want == "2025-06-18" || want == "2025-11-25"
+            reply(id, "{\"protocolVersion\":\"${if known { want } else { "2025-06-18" }}\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fruit-band\",\"title\":\"Fruit Band\",\"version\":\"0.2.0\"},\"instructions\":\"Compose in the song that is open in Fruit Band. Call song_read first, instruments to choose sounds, then song_edit with several commands at once. Give each part its own track, leave room between low and high parts, and let the user listen with song_play.\"}")
+        }
+        "ping" => reply(id, "{}")
+        "tools/list" => reply(id, "{\"tools\":${TOOLS.replace("GRAMMAR", std.json.encode("Change the song. $GRAMMAR"))}}")
+        "tools/call" => {
+            let name = text_member(t, at, "name")
+            let args = if member(t, at, "arguments") is .Some(s) { t[s.0..s.1].clone() } else { "{}" }
+            if name.len() == 0 { return refuse(id, "-32602", "The tool's name is missing.") }
+            let got = call("$name\n$args") ?? "-Fruit Band is not letting agents in. Ask the user to open Fruit Band, then Settings, AI agents, and switch on “Allow agents to use the open song”."
+            reply(id, "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(got[1..got.len()])}}],\"isError\":${got.starts_with("-")}}")
+        }
+        _ => refuse(id, "-32601", "Unknown method $method.")
+    }
+}
+
+/// Runs until the agent closes the connection.
+@export("swara_mcp")
+pub fn swara_mcp() -> u32 { provide { Sh } { serve_lines() } }
+fn serve_lines() -> u32 needs { Sh } {
+    let room: Vec<u8> = Vec.filled<u8>(4_000_000, 0)
+    loop {
+        let n = Sh.line_in(mut room).to_u64()
+        if n == 0 { return 1 }
+        let t = std.text.from_utf8_slice(room.view_of()[0..n - 1]) ?? ""
+        if t.trim().len() == 0 { continue }
+        let out = answer_to(t) { ask =>
+            let back: Vec<u8> = Vec.filled<u8>(4_000_000, 0)
+            let k = Sh.agent_call(bytes(ask), mut back).to_u64()
+            if k == 0 { .None } else { .Some(std.text.from_utf8_slice(back.view_of()[0..k]) ?? "-The answer could not be read.") }
+        }
+        if out.len() > 0 { Sh.line_out(bytes(out)) }
+    }
+}
+
+// ---- Adding Fruit Band to an agent's settings -------------------------------------
+
+/// `cli`: the agent's own command adds the server. Otherwise its JSON file is changed, under `key`.
+pub struct Agent { name: str, icon: str, dir: str, file: str, cli: str, key: str }
+pub const AGENTS: [Agent; 6] = [
+    Agent { name: "Claude Code", icon: "terminal", dir: "~/.claude", file: "~/.claude.json", cli: "claude mcp add --scope user fruit-band -- ", key: "" }
+    Agent { name: "Codex", icon: "terminal", dir: "~/.codex", file: "~/.codex/config.toml", cli: "codex mcp add fruit-band -- ", key: "" }
+    Agent { name: "Claude Desktop", icon: "macwindow", dir: "~/Library/Application Support/Claude", file: "~/Library/Application Support/Claude/claude_desktop_config.json", cli: "", key: "mcpServers" }
+    Agent { name: "Cursor", icon: "cursorarrow", dir: "~/.cursor", file: "~/.cursor/mcp.json", cli: "", key: "mcpServers" }
+    Agent { name: "Gemini CLI", icon: "terminal", dir: "~/.gemini", file: "~/.gemini/settings.json", cli: "", key: "mcpServers" }
+    Agent { name: "OpenCode", icon: "terminal", dir: "~/.config/opencode", file: "~/.config/opencode/opencode.json", cli: "", key: "mcp" }
+]
+pub fn entry(key: str, program: str) -> str {
+    let p = std.json.encode(program)
+    if key == "mcp" { "{ \"type\": \"local\", \"command\": [$p, \"--mcp\"], \"enabled\": true }" } else { "{ \"command\": $p, \"args\": [\"--mcp\"] }" }
+}
+fn valid(t: str) -> bool { try { let _ = std.json.format_pretty(t)?; true } catch { _ => false } }
+/// The settings text with Fruit Band in it. Everything else stays letter for letter. Nothing when the file is not plain JSON.
+pub fn with_server(old: str, key: str, program: str) -> Option<str> {
+    let t = if old.trim().len() == 0 { "{\n}\n" } else { old.clone() }
+    if !valid(t) || !t.trim().starts_with("{") { return .None }
+    let e = entry(key, program)
+    let out = ""
+    if member(t, 0, key) is .Some(s) {
+        if t.byte(s.0) != 123 { return .None }
+        if member(t, s.0, "fruit-band") is .Some(o) { out = "${t[0..o.0]}$e${t[o.1..t.len()]}" } else {
+            let empty = t[s.0 + 1..s.1 - 1].trim().len() == 0
+            out = "${t[0..s.0 + 1]}\n    \"fruit-band\": $e${if empty { "\n  " } else { "," }}${t[s.0 + 1..t.len()]}"
+        }
+    } else {
+        let k: u64 = 0
+        while t.byte(k) != 123 { k += 1 }
+        let empty = t[k + 1..t.len()].trim() == "}"
+        out = "${t[0..k + 1]}\n  \"$key\": {\n    \"fruit-band\": $e\n  }${if empty { "\n" } else { "," }}${t[k + 1..t.len()]}"
+    }
+    if valid(out) { .Some(move out) } else { .None }
+}
+/// The settings text without it.
+pub fn without_server(t: str, key: str) -> Option<str> {
+    if !valid(t) { return .None }
+    let .Some(s) = member(t, 0, key) else { return .Some(t.clone()) }
+    let .Some(o) = member(t, s.0, "fruit-band") else { return .Some(t.clone()) }
+    let from = o.0
+    while t.byte(from) != 34 { from -= 1 }
+    from -= 1
+    while t.byte(from) != 34 { from -= 1 }
+    let to = o.1
+    while to < t.len() && t.byte(to) <= 32 { to += 1 }
+    if t.byte(to) == 44 { to += 1; while t.byte(to) <= 32 { to += 1 } } else {
+        // The last one: the comma before it goes too.
+        to = o.1
+        while from > 0 && t.byte(from - 1) <= 32 { from -= 1 }
+        if t.byte(from - 1) == 44 { from -= 1 }
+    }
+    let out = "${t[0..from]}${t[to..t.len()]}"
+    if valid(out) { .Some(move out) } else { .None }
+}

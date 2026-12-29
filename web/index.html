@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Swara, play every instrument from your keyboard</title>
+<meta name="description" content="Piano, guitar, sitar, flute, drums and 67 more instruments in your browser. Play with your computer keyboard, record tracks and save your song.">
+<meta name="theme-color" content="#0e2f29">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="preload" href="dmsans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script>try{const t=localStorage.getItem('swara.theme');if(t)document.documentElement.dataset.theme=t}catch{}</script>
+</head>
+<body>
+<div id="loading" role="status"><span class="spinner"></span>Tuning the instruments</div>
+<div id="app" hidden>
+  <header class="bar" aria-label="Song controls">
+    <a class="brand" href="./" aria-label="Swara"><img src="logo.svg" alt="" width="34" height="34"><b>Swara</b></a>
+    <div class="group transport">
+      <button class="ib" id="rewind" data-icon="start" title="Back to the start"></button>
+      <button class="ib big" id="play" data-icon="play" title="Play (Enter)"></button>
+      <button class="ib big rec" id="record" title="Record (\)"><span class="lamp"></span><span class="words">Record</span></button>
+      <output id="clock" title="Bar and beat">1.1</output>
+    </div>
+    <div class="group">
+      <label class="field"><span>Tempo</span><span class="stepper"><button data-tempo="-2" data-icon="minus" aria-label="Slower"></button><input id="bpm" inputmode="numeric" value="100" aria-label="Beats per minute"><button data-tempo="2" data-icon="plus" aria-label="Faster"></button></span></label>
+      <label class="field"><span>Length</span><select id="bars"><option value="2">2 bars</option><option value="4">4 bars</option><option value="8">8 bars</option><option value="16">16 bars</option><option value="32">32 bars</option><option value="64">64 bars</option></select></label>
+      <label class="field"><span>Timing help</span><select id="snap"><option value="0">Off</option><option value="240">Gentle, 1/8</option><option value="120">Exact, 1/16</option><option value="160">Triplets</option></select></label>
+      <button class="ib toggle" id="metro" data-icon="metronome" title="Metronome"></button>
+      <button class="ib toggle" id="loop" data-icon="loop" title="Repeat"></button>
+    </div>
+    <div class="group right">
+      <button class="ib" id="undo" data-icon="undo" title="Undo"></button>
+      <button class="ib" id="redo" data-icon="redo" title="Redo"></button>
+      <button class="ib" id="new" data-icon="file" title="New song"></button>
+      <button class="ib" id="open" data-icon="folder" title="Open a song file"></button>
+      <button class="ib" id="save" data-icon="save" title="Save the song file"></button>
+      <button class="btn" id="export"><i data-icon="wave"></i><span>Save as audio</span></button>
+      <input type="file" id="file" accept=".json,.swara" hidden>
+    </div>
+  </header>
+
+  <aside class="card library" aria-label="Instruments">
+    <label class="search"><i data-icon="search"></i><input id="find" type="search" placeholder="Name or country" aria-label="Find an instrument"></label>
+    <div id="families" class="chips"></div>
+    <div id="list" class="list"></div>
+  </aside>
+
+  <main>
+    <section class="card player" aria-label="Instrument">
+      <div class="head">
+        <div class="now"><div class="portrait" id="portrait"></div><div><h1 id="name"></h1><p id="about"></p></div></div>
+        <div class="slots" id="slots" aria-label="Quick switch"></div>
+      </div>
+      <div class="deck">
+        <div class="screen"><canvas id="stage"></canvas><output id="chord"></output><div id="tip"></div></div>
+        <div class="felt"></div>
+        <div id="keys" class="keys"></div>
+        <div id="pads" class="pads" hidden></div>
+      </div>
+      <div class="controls">
+        <div class="melodic seg" id="mode" role="group" aria-label="Key layout"><button data-mode="piano">Piano keys</button><button data-mode="easy">Easy scale</button></div>
+        <div class="melodic easy pick"><select id="root" aria-label="Key"></select><select id="scale" aria-label="Scale"></select></div>
+        <div class="melodic stepper oct"><button id="octdown" data-icon="minus" title="Octave down (Left arrow)"></button><output id="oct">Octave 3</output><button id="octup" data-icon="plus" title="Octave up (Right arrow)"></button></div>
+        <button class="melodic btn quiet toggle" id="pedal" title="Hold the notes (Space)"><i data-icon="pedal"></i>Sustain</button>
+        <label class="slide"><span>Touch</span><input type="range" id="touch" min="0.25" max="1" step="0.01"></label>
+        <label class="slide"><span>Room</span><input type="range" id="room" min="0" max="1" step="0.01"></label>
+        <label class="slide"><span>Volume</span><input type="range" id="volume" min="0" max="1" step="0.01"></label>
+      </div>
+    </section>
+
+    <section class="card song" aria-label="Song">
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="tracks"><i data-icon="tracks"></i>Tracks</button>
+        <button role="tab" data-tab="beat"><i data-icon="drum"></i>Beat</button>
+        <button role="tab" data-tab="notes"><i data-icon="notes"></i>Notes</button>
+        <button role="tab" data-tab="learn"><i data-icon="learn"></i>Learn a tune</button>
+        <span id="target"></span>
+      </div>
+      <div class="pane" id="tab-tracks"></div>
+      <div class="pane" id="tab-beat" hidden></div>
+      <div class="pane" id="tab-notes" hidden></div>
+      <div class="pane" id="tab-learn" hidden></div>
+    </section>
+  </main>
+
+  <footer>
+    <button class="link" id="theme"><i></i><span></span></button>
+    <button class="link" id="midi"><i data-icon="plug"></i><span>Connect a MIDI keyboard</span></button>
+    <button class="link" id="help"><i data-icon="help"></i><span>Keyboard shortcuts</span></button>
+    <span class="grow"></span>
+    <span>Your song is kept in this browser. The sound engine is written in <a href="https://blood-lang.org" target="_blank" rel="noopener">Blood</a>.</span>
+  </footer>
+</div>
+
+<dialog id="picker"><form method="dialog"><h2>Switch the sound of this track</h2><button class="ib" data-icon="close" aria-label="Close"></button></form><div class="list grid" id="picklist"></div></dialog>
+<dialog id="shortcuts"><form method="dialog"><h2>Keyboard shortcuts</h2><button class="ib" data-icon="close" aria-label="Close"></button></form>
+  <dl>
+    <dt><kbd>Z</kbd> to <kbd>/</kbd> and <kbd>Q</kbd> to <kbd>]</kbd></dt><dd>Play. In Piano keys, the rows above them are the black keys.</dd>
+    <dt><kbd>1</kbd> to <kbd>7</kbd></dt><dd>Whole chords, in Easy scale</dd>
+    <dt><kbd>Space</kbd></dt><dd>Sustain pedal, while held</dd>
+    <dt><kbd>Shift</kbd></dt><dd>Play louder, while held</dd>
+    <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Octave down and up</dd>
+    <dt><kbd>↓</kbd> <kbd>↑</kbd></dt><dd>Bend the note, for strings, winds and voices</dd>
+    <dt><kbd>`</kbd></dt><dd>Next instrument in the quick switch row</dd>
+    <dt><kbd>Enter</kbd></dt><dd>Play and stop the song</dd>
+    <dt><kbd>\</kbd></dt><dd>Record</dd>
+    <dt><kbd>⌘</kbd> or <kbd>Ctrl</kbd> + <kbd>Z</kbd></dt><dd>Undo. Add <kbd>Shift</kbd> to redo.</dd>
+  </dl></dialog>
+<div id="toast" role="status"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

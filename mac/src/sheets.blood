@@ -1,0 +1,328 @@
+/// The sheets over the window: songs to start from, guides, settings. And the guides themselves, which point at the real controls.
+namespace studio
+
+/// Opens a sheet of this size with a close button. What is behind it is out of reach.
+fn App.open_sheet(mut a: App, title: str, about: str, want_w: f32, want_h: f32) -> R {
+    let w = std.f32.min(want_w, a.ui.w - 40.0)
+    let h = std.f32.min(want_h, a.ui.h - 40.0)
+    a.sheet(title, w, h)
+    a.ui.blocked = false
+    let r = rect((a.ui.w - w) / 2.0, (a.ui.h - h) / 2.0, w, h)
+    if about.len() > 0 { a.ui.write(rect(r.x + 30.0, r.y + 54.0, w - 100.0, 20.0), about, 14.5, PLAIN, LEFT, a.ui.c.soft) }
+    if a.ui.icon(70, rect(r.x + w - 58.0, r.y + 18.0, 40.0, 40.0), "xmark", "Close (Esc)", false, a.ui.c.text) { a.sheet = 0 }
+    if a.ui.pressed && a.ui.active == 0 && !r.has(a.ui.mx, a.ui.my) { a.sheet = 0; a.ui.active = 9 }
+    r
+}
+pub fn App.sheets(mut a: App) needs { Sh } {
+    match a.sheet { 1 => a.templates_sheet(), 2 => a.guides_sheet(), 3 => a.settings_sheet(), _ => () }
+}
+
+fn App.templates_sheet(mut a: App) needs { Sh } {
+    let c = a.ui.c
+    let r = a.open_sheet("New song", "Start from a finished sketch and change anything, or from nothing.", 1060.0, 640.0)
+    let list = rect(r.x + 22.0, r.y + 86.0, r.w - 44.0, r.h - 104.0)
+    let cols = std.num.max((list.w / 196.0).to_u64(), 2)
+    let w = list.w / cols.to_f32()
+    let tall: f32 = 176.0
+    let all = ((TEMPLATES.len() + cols - 1) / cols).to_f32() * tall
+    a.sheet_y = a.ui.scroll(list, a.sheet_y, all, false)
+    a.ui.cut(list, 0.0)
+    for i in 0..TEMPLATES.len() {
+        let t = TEMPLATES[i].clone()
+        let b = rect(list.x + (i % cols).to_f32() * w + 5.0, list.y + (i / cols).to_f32() * tall - a.sheet_y + 5.0, w - 10.0, tall - 10.0)
+        let id = 700 + i.to_u32()
+        if a.ui.click(id, b) { a.start_from(i) }
+        a.ui.fill(b, 20.0, if a.ui.hover(id, b) { mix(c.field, c.accent, 0.12) } else { c.field })
+        let p = rect(b.x + 14.0, b.y + 14.0, 72.0, 72.0)
+        if t.icon == 100 { a.ui.fill(p, 19.0, fade(c.record, 0.14)); a.ui.symbol(p, "mic.fill", 32.0, c.record) } else { a.picture(p, t.icon) }
+        a.ui.write(rect(b.x + 14.0, b.y + 94.0, b.w - 28.0, 22.0), t.name, 16.0, BOLD, LEFT, c.text)
+        a.lines(rect(b.x + 14.0, b.y + 117.0, b.w - 24.0, 40.0), t.about, 13.0, 18.0, c.soft)
+        a.ui.describe(id, BUTTON, b, "${t.name}. ${t.about}", "", false)
+    }
+    a.ui.scroll_mark(list, a.sheet_y, all)
+    a.ui.uncut()
+    a.ui.end_panel()
+}
+/// The lines a text takes in this width.
+fn wrapped(text: str, wide: f32, size: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let row = ""
+    let most = wide / (size * 0.515)
+    for w in text.split(" ") {
+        if row.len() > 0 && (row.len() + w.len() + 1).to_f32() > most { out.push(row.clone()); row = "" }
+        if row.len() > 0 { row.push(" ") }
+        row.push(w)
+    }
+    if row.len() > 0 { out.push(move row) }
+    out
+}
+/// Words over several lines. Returns how high they are.
+pub fn App.lines(mut a: App, r: R, text: str, size: f32, step: f32, color: u32) -> f32 {
+    let y = r.y
+    for row in wrapped(text, r.w * 0.95, size) { a.ui.write(rect(r.x, y, r.w + 8.0, step), row, size, PLAIN, LEFT, color); y += step }
+    y - r.y
+}
+
+// ---- Guides -----------------------------------------------------------------------
+
+/// `at`: the control to point at. `wait`: what the person has to do; 0 means read and press Next.
+struct Tip { at: u32, say: str, wait: u32 }
+struct Guide { name: str, about: str, icon: str }
+const GUIDES: [Guide; 9] = [
+    Guide { name: "Your first song", about: "Two minutes: play, record, listen", icon: "sparkles" }
+    Guide { name: "Play the keyboard", about: "The letters, chords, bends and drums", icon: "pianokeys" }
+    Guide { name: "Record your voice", about: "Microphone, takes and a good sound", icon: "mic.fill" }
+    Guide { name: "Make a beat", about: "Ready patterns, then your own", icon: "square.grid.3x3.fill" }
+    Guide { name: "Chords, bass, melody", about: "Parts that always fit the key", icon: "music.note.list" }
+    Guide { name: "Arrange", about: "Move, repeat, split, build a whole song", icon: "rectangle.split.3x1.fill" }
+    Guide { name: "Mix", about: "Balance, effects, volume lines, loudness", icon: "slider.vertical.3" }
+    Guide { name: "Share", about: "Sound files, video cuts, stems, MIDI", icon: "square.and.arrow.up" }
+    Guide { name: "Compose with an AI agent", about: "Connect Claude, Codex or Cursor", icon: "wand.and.stars" }
+]
+const W_SOUND: u32 = 1
+const W_PLAY: u32 = 2
+const W_REC: u32 = 3
+const W_REC_END: u32 = 4
+const W_REGION: u32 = 5
+const W_TRACK: u32 = 6
+const W_KEYS: u32 = 7
+const W_EDIT: u32 = 8
+const W_MIX: u32 = 9
+const W_IDEAS: u32 = 10
+const W_MIC: u32 = 11
+const W_LINES: u32 = 12
+const W_SETTINGS: u32 = 13
+const W_AGENTS: u32 = 14
+const W_FX: u32 = 15
+const W_LEARN: u32 = 16
+const W_CHOOSE: u32 = 17
+
+fn tip(at: u32, wait: u32, say: str) -> Tip { Tip { at: at, say: say.clone(), wait: wait } }
+fn guide_tips(k: u64) -> Vec<Tip> {
+    match k {
+        0 => [tip(4, W_CHOOSE, "Choose an instrument here. Search by name, country or kind."), tip(810, W_KEYS, "This panel is your keyboard. Open it."), tip(3000, W_SOUND, "Play a note: press the letter A, or click a key. A to ’ are the white keys, W E T Y U the black ones."), tip(15, W_REC, "Press Record. You hear four clicks, then play anything."), tip(15, W_REC_END, "Play a few notes. Press it again when you have finished."), tip(14, W_PLAY, "Your notes are in the song now. Press Play, or the space bar, and listen."), tip(813, W_IDEAS, "Open Ideas for a drum beat or chords that go with it."), tip(22, 0, "When you like it, save it as a sound here. That is a whole song from start to end.")]
+        1 => [tip(810, W_KEYS, "Open the keyboard."), tip(3000, W_SOUND, "The home row A S D F G H J K L are white keys from C. W E, T Y U, O P are the black keys between them, just as on a piano. This is the layout GarageBand uses, so lessons from the internet fit."), tip(87, 0, "Z and X move your hands an octave down and up. The small piano on top shows where you are."), tip(89, 0, "C and V play softer and louder. Shift plays louder while you hold it."), tip(83, 0, "Hold Tab to let notes ring on, like the right pedal of a piano."), tip(84, 0, "Hold 1 or 2 to bend a note. 3 to 8 add vibrato."), tip(92, 0, "Easy scale leaves only the notes of your scale on the letters, and whole chords on 1 to 7. Nothing sounds wrong there."), tip(814, W_LEARN, "Learn teaches you tunes note by note. It takes notes you paste, and the melody of any MIDI file you open.")]
+        2 => [tip(50, W_MIC, "Add a track and choose Microphone. Put on headphones, so the song does not get into the recording."), tip(15, W_REC, "Press Record and sing after the four clicks."), tip(15, W_REC_END, "Press it again when you have finished."), tip(811, W_EDIT, "Open the editor. Your recording has fades and loudness here, and if you record the same place again, every earlier take stays in the Takes menu."), tip(812, W_MIX, "Now the mixer."), tip(4800, W_FX, "Choose a sound for the voice: Singing, Podcast, Rap, Telephone and more. Then turn the knobs as you like.")]
+        3 => [tip(813, W_IDEAS, "Open Ideas."), tip(600, W_REGION, "Click a pattern. It goes on a drum track at the playhead and plays at once."), tip(811, W_EDIT, "Open the editor to change it."), tip(0, 0, "Each row is a drum. Click to add a stroke and click it again to take it out. Drag the bars at the bottom to make strokes softer."), tip(0, 0, "Swing, in the bar of the editor, makes a stiff beat dance. You can also play drums on the letters: A kick, S snare, T hi-hat.")]
+        4 => [tip(18, 0, "First choose a key. Every idea follows it."), tip(813, W_IDEAS, "Open Ideas."), tip(591, 0, "Choose Chords, bass and melody."), tip(0, 0, "Pick a row of chords, then how to play it. Bass styles go on a bass, the rest on your track."), tip(599, W_REGION, "Press Add. It starts at the playhead."), tip(811, W_EDIT, "Open the editor. Notes of the key have a blue mark. Change puts notes into the key, makes arpeggios, or makes the playing more human.")]
+        5 => [tip(0, 0, "Every block is a region. Drag it to move it, hold Command to move it freely."), tip(0, 0, "Drag its upper right corner to repeat it. Drag the lower corners to make it shorter."), tip(0, 0, "Put the playhead inside a region and press Command T to cut it. Command D makes a copy behind it."), tip(16, 0, "Cycle plays one part again and again. Drag along the top of the ruler to set it."), tip(0, 0, "A song often goes: opening 4 bars, verse 8, chorus 8, verse 8, chorus 8, ending 4. Take an instrument away before the chorus, and it feels bigger.")]
+        6 => [tip(812, W_MIX, "Open the mixer."), tip(0, 0, "Set the faders first. Start with the drums and bass, then the voice, then the rest around them. Move guitars and keys a little left and right."), tip(4800, W_FX, "Choose a sound for the chosen track here, then turn single knobs. Low cut takes rumble out of voices and guitars."), tip(54, W_LINES, "This shows the volume lines. Click on a track to add points, drag them, and double-click one to remove it."), tip(4902, 0, "Louder pushes the whole song into the limiter, which never lets it distort. Video sites play songs at about -14 LUFS; the number below tells where you are.")]
+        7 => [tip(22, 0, "Save sound has everything: WAV for the best quality, M4A for sending."), tip(16, 0, "For a Reel, Short or Story, set the cycle on the best part, then save the first 15, 30 or 60 seconds from there. It fades out by itself."), tip(22, 0, "Every track as its own file is for a mixing engineer or a remix. Notes as MIDI opens in every other music program.")]
+        _ => [tip(24, W_SETTINGS, "Open Settings."), tip(0, W_AGENTS, "Choose AI agents and switch on “Allow agents to use the open song”. Nothing leaves this computer through Fruit Band."), tip(0, 0, "Press Connect beside your agent and start a new session in it. Then ask: “In Fruit Band, write a calm song in D minor with piano, cello and soft drums.”"), tip(0, 0, "You see and hear every change at once, and Command Z takes it back.")]
+    }
+}
+fn App.count_now(a: App) -> [u64; 4] {
+    let n: u64 = 0
+    for t in a.song.tracks { for r in t.regions { n += 1 + r.notes.len() } }
+    [n, a.song.tracks.len(), a.strikes, a.inst().to_u64()]
+}
+pub fn App.begin_guide(mut a: App, k: u64) { a.sheet = 0; a.help = false; a.guide = k; a.guide_at = 0; a.guiding = true; a.guide_was = a.count_now() }
+fn App.has_done(a: App, wait: u32) -> bool {
+    let now = a.count_now()
+    let low = a.pref.bottom
+    match wait {
+        W_SOUND => now[2] > a.guide_was[2]
+        W_PLAY => a.playing
+        W_REC => a.recording
+        W_REC_END => !a.recording
+        W_REGION => now[0] > a.guide_was[0]
+        W_TRACK => now[1] > a.guide_was[1]
+        W_KEYS => low && a.pref.tab == TAB_KEYS
+        W_EDIT => low && a.pref.tab == TAB_EDIT
+        W_MIX => low && a.pref.tab == TAB_MIX
+        W_IDEAS => low && a.pref.tab == TAB_IDEAS
+        W_LEARN => low && a.pref.tab == TAB_LEARN
+        W_MIC => a.on_mic()
+        W_LINES => a.pref.lines
+        W_SETTINGS => a.sheet == 3
+        W_AGENTS => a.pref.agents
+        W_CHOOSE => now[3] != a.guide_was[3] || now[1] != a.guide_was[1]
+        W_FX => { let on = false; if a.track < a.song.tracks.len() { let t = a.song.tracks[a.track].clone(); for i in 0..10u64 { if i != 4 && t.fx[i] != 0.0 { on = true } } }; on }
+        _ => false
+    }
+}
+/// The guide's note beside the control it speaks about.
+pub fn App.guide_note(mut a: App) needs { Sh } {
+    a.ui.cover = rect(0.0, 0.0, 0.0, 0.0)
+    if !a.guiding || a.help || a.sheet == 1 || a.sheet == 2 || a.export.len() > 0 { return }
+    let tips = guide_tips(a.guide)
+    if a.guide_at >= tips.len() { a.guiding = false; a.tell("That was “${GUIDES[a.guide].name}”. More guides are under the question mark."); return }
+    let t = tips[a.guide_at].clone()
+    if t.wait > 0 && a.has_done(t.wait) { a.guide_at += 1; a.guide_was = a.count_now(); return }
+    let c = a.ui.c
+    let place: Option<R> = .None
+    // Keys move with the octave, so any key will do.
+    for x in a.ui.accs { if place.is_none() && t.at > 0 && (x.id == t.at || (t.at == 3000 && x.id == 3000 + a.base())) { place = .Some(rect(x.x, x.y, x.w, x.h)) } }
+    if t.at == 4 && a.pref.library { place = .Some(rect(GAP, TOP, LIB, 130.0)) }
+    let w: f32 = 380.0
+    let room = wrapped(t.say, w - 40.0, 15.0).len().to_f32() * 21.0
+    let h = 92.0 + room
+    let r = rect((a.ui.w - w) / 2.0, (a.ui.h - h) / 2.0, w, h)
+    if place is .Some(p) {
+        // Beside the keyboard and the mixer, never on them.
+        let low = a.ui.h - a.lower_height()
+        let under = p.y > low - 20.0
+        let below = !under && p.y + p.h + 14.0 + h < a.ui.h
+        let above = p.y - h - 14.0 > 0.0
+        r.x = std.f32.clamp(p.x + p.w / 2.0 - w / 2.0, 12.0, a.ui.w - w - 12.0)
+        r.y = if under { low - h - 24.0 } else if below { p.y + p.h + 14.0 } else if above { p.y - h - 14.0 } else { r.y }
+        a.ui.panel(930, p.in_by(-7.0, -7.0))
+        a.ui.outline(p.in_by(-5.0, -5.0), std.f32.min(p.h / 2.0 + 5.0, 18.0), 3.0, c.accent)
+        a.ui.end_panel()
+    } else if a.sheet == 3 { r.x = a.ui.w - w - 24.0; r.y = a.ui.h - h - 24.0 } else { r.x = a.ui.w - w - 26.0; r.y = a.ui.h - a.lower_height() - h - 30.0 }
+    // The shadow needs room around the note.
+    a.ui.panel(931, r.in_by(-24.0, -24.0))
+    let was = a.ui.blocked
+    a.ui.blocked = false
+    a.ui.shadow(r, 20.0, 18.0, 0x00000059)
+    a.ui.fill(r, 20.0, c.panel)
+    a.ui.outline(r, 20.0, 1.5, c.accent)
+    a.ui.write(rect(r.x + 20.0, r.y + 14.0, w - 40.0, 20.0), "${GUIDES[a.guide].name}, ${a.guide_at + 1} of ${tips.len()}", 13.0, SEMI, LEFT, c.ink)
+    let _ = a.lines(rect(r.x + 20.0, r.y + 36.0, w - 40.0, room), t.say, 15.0, 21.0, c.text)
+    let y = r.y + h - 46.0
+    if a.ui.button(931, rect(r.x + w - 116.0, y, 100.0, 34.0), "", if a.guide_at + 1 == tips.len() { "Finish" } else if t.wait > 0 { "Skip" } else { "Next" }, t.wait == 0) { a.guide_at += 1; a.guide_was = a.count_now() }
+    if a.ui.button(932, rect(r.x + 16.0, y, 100.0, 34.0), "", "End guide", false) { a.guiding = false }
+    if a.guide_at > 0 { if a.ui.button(933, rect(r.x + 124.0, y, 72.0, 34.0), "", "Back", false) { a.guide_at -= 1; a.guide_was = a.count_now() } }
+    if a.ui.pressed && a.ui.active == 0 && r.has(a.ui.mx, a.ui.my) { a.ui.active = 9 }
+    a.ui.blocked = was
+    a.ui.end_panel()
+    if a.guiding { a.ui.cover = r }
+}
+
+fn App.guides_sheet(mut a: App) needs { Sh } {
+    let c = a.ui.c
+    let r = a.open_sheet(if a.pref.seen { "Guides" } else { "Welcome to Fruit Band" }, "Each guide points at the real buttons and waits for you. Nothing here can break your song.", 1000.0, 548.0)
+    let cols: u64 = 3
+    let w = (r.w - 44.0) / 3.0
+    for i in 0..GUIDES.len() {
+        let g = GUIDES[i].clone()
+        let b = rect(r.x + 22.0 + (i % cols).to_f32() * w + 5.0, r.y + 92.0 + (i / cols).to_f32() * 124.0, if i + 1 == GUIDES.len() { w * (cols - i % cols).to_f32() - 10.0 } else { w - 10.0 }, 114.0)
+        let id = 720 + i.to_u32()
+        if a.ui.click(id, b) { a.pref.seen = true; a.begin_guide(i) }
+        a.ui.fill(b, 20.0, if i == 0 { fade(c.accent, if a.ui.hover(id, b) { 0.24 } else { 0.15 }) } else if a.ui.hover(id, b) { mix(c.field, c.accent, 0.12) } else { c.field })
+        a.ui.symbol(rect(b.x + 14.0, b.y + 14.0, 30.0, 30.0), g.icon, 20.0, c.ink)
+        a.ui.write(rect(b.x + 18.0, b.y + 50.0, b.w - 30.0, 22.0), g.name, 16.0, BOLD, LEFT, c.text)
+        a.ui.write(rect(b.x + 18.0, b.y + 74.0, b.w - 30.0, 20.0), g.about, 13.5, PLAIN, LEFT, c.soft)
+        a.ui.describe(id, BUTTON, b, "Guide: ${g.name}. ${g.about}", "", false)
+    }
+    let y = r.y + r.h - 58.0
+    if a.ui.button(735, rect(r.x + 28.0, y, 190.0, 38.0), "keyboard", "Keyboard shortcuts", false) { a.sheet = 0; a.help = true }
+    if a.ui.button(736, rect(r.x + 228.0, y, 170.0, 38.0), "doc.badge.plus", "Start a new song", false) { a.pref.seen = true; a.leave_song(1) }
+    if a.ui.button(737, rect(r.x + r.w - 178.0, y, 150.0, 38.0), "", if a.pref.seen { "Close" } else { "Look around" }, true) { a.sheet = 0 }
+    if a.sheet != 2 { a.pref.seen = true; a.save_at = a.now + 0.6 }
+    a.ui.end_panel()
+}
+
+// ---- Settings ---------------------------------------------------------------------
+
+fn App.setting(mut a: App, r: R, y: f32, name: str, about: str) -> f32 {
+    let c = a.ui.c
+    a.ui.write(rect(r.x + 32.0, y, 420.0, 22.0), name, 15.5, SEMI, LEFT, c.text)
+    a.lines(rect(r.x + 32.0, y + 23.0, r.w - 420.0, 40.0), about, 13.5, 18.0, c.soft)
+}
+fn App.toggle(mut a: App, id: u32, x: f32, y: f32, label: str, on: bool) -> bool {
+    let c = a.ui.c
+    let r = rect(x, y, 52.0, 30.0)
+    let hit = a.ui.click(id, r)
+    a.ui.fill(r, 15.0, if on { c.good } else { mix(c.raised, c.text, 0.16) })
+    let k = rect(if on { x + 24.0 } else { x + 2.0 }, y + 2.0, 26.0, 26.0)
+    a.ui.shadow(k, 13.0, 4.0, 0x00000050)
+    a.ui.fill(k, 13.0, 0xFFFFFFFF)
+    a.ui.describe(id, TICK, r, label, "", on)
+    hit
+}
+pub fn App.look_at_agents(mut a: App) needs { Sh } {
+    a.agents.clear()
+    for g in AGENTS {
+        let there = Sh.exists(bytes(g.dir)) == 1 || Sh.exists(bytes(g.file)) == 1
+        a.agents.push(if !there { 0 } else if read_file(g.file).contains("fruit-band") { 2 } else { 1 })
+    }
+}
+fn own_program() -> str needs { Sh } { let room: Vec<u8> = Vec.filled<u8>(2048, 0); let n = Sh.program(mut room).to_u64(); std.text.from_utf8_slice(room.view_of()[0..n]) ?? "" }
+fn App.connect(mut a: App, i: u64) needs { Sh } {
+    let g = AGENTS[i].clone()
+    let program = own_program()
+    let off = a.agents[i] == 2
+    if g.cli.len() > 0 {
+        a.agent_busy = i
+        Sh.run(901, bytes(if off { if i == 0 { "claude mcp remove --scope user fruit-band" } else { "codex mcp remove fruit-band" } } else { "${g.cli}'${program.replace("'", "'\\''")}' --mcp" }))
+        return
+    }
+    let old = read_file(g.file)
+    let one: Vec<u8> = Vec.filled<u8>(1, 0)
+    if old.len() == 0 && Sh.exists(bytes(g.file)) == 1 && Sh.read(bytes(g.file), mut one) > 1 { a.tell("The settings file of ${g.name} could not be read."); return }
+    let new = if off { without_server(old, g.key) } else { with_server(old, g.key, program) }
+    let .Some(text) = new else { a.tell("${g.name} has comments or a mistake in its settings, so they were left alone. Use “Copy setup”."); return }
+    // The settings as they were stay beside the file.
+    if old.len() > 0 && !write_file("${g.file}.before-fruit-band", old) { a.tell("No safe copy could be made, so nothing was changed."); return }
+    if write_file(g.file, text) { a.tell(if off { "Fruit Band was taken out of ${g.name}." } else { "Connected. Restart ${g.name} to use it." }) } else { a.tell("The settings of ${g.name} could not be written.") }
+    a.look_at_agents()
+}
+
+fn App.settings_sheet(mut a: App) needs { Sh } {
+    let c = a.ui.c
+    let r = a.open_sheet("Settings", "", 820.0, if a.set_tab == 2 { 156.0 + 92.0 + AGENTS.len().to_f32() * 54.0 + 40.0 } else { 610.0 })
+    let t = a.ui.segments(740, rect(r.x + 30.0, r.y + 66.0, 420.0, 36.0), ["General", "Sound", "AI agents"], a.set_tab)
+    if t >= 0 { a.set_tab = t.to_u64(); if a.set_tab == 2 { a.look_at_agents() } }
+    let right = r.x + r.w - 32.0
+    let y = r.y + 128.0
+    if a.set_tab == 0 {
+        let _ = a.setting(r, y, "Colours", "Follow the computer, or always light or dark.")
+        let k = a.ui.segments(745, rect(right - 270.0, y + 4.0, 270.0, 36.0), ["Follow", "Light", "Dark"], a.pref.theme.to_u64())
+        if k >= 0 { a.command(60 + k.to_u32()) }
+        y += 76.0
+        let _ = a.setting(r, y, "Letters play", "Typing is GarageBand's layout. Easy scale has only notes that fit.")
+        let k = a.ui.segments(748, rect(right - 330.0, y + 4.0, 330.0, 36.0), ["Typing", "Piano", "Easy scale"], std.num.min(a.pref.keys, 2).to_u64())
+        if k >= 0 { a.let_go(); a.pref.keys = k.to_u32(); a.save_at = a.now + 0.6 }
+        y += 76.0
+        let _ = a.setting(r, y, "Metronome", "Clicks while you record and play. It is never in a saved sound.")
+        if a.toggle(752, right - 52.0, y + 6.0, "Metronome", a.song.metro) { a.command(44) }
+        y += 70.0
+        let _ = a.setting(r, y, "Count-in", "Four clicks before a recording begins.")
+        if a.toggle(753, right - 52.0, y + 6.0, "Count-in", a.song.count_in) { a.command(45) }
+        y += 70.0
+        let _ = a.setting(r, y, "Guides", "Short lessons that point at the real buttons.")
+        if a.ui.button(754, rect(right - 140.0, y + 2.0, 140.0, 36.0), "", "Open guides", false) { a.sheet = 2 }
+        y += 70.0
+        let _ = a.setting(r, y, "Start afresh", "Puts every setting back as it was at first. Your songs stay as they are.")
+        if a.ui.button(758, rect(right - 170.0, y + 2.0, 170.0, 36.0), "arrow.counterclockwise", "Reset settings", false) { a.reset_settings() }
+    } else if a.set_tab == 1 {
+        let _ = a.setting(r, y, "Sound goes to", if a.device.len() > 0 { a.device.clone() } else { "No speaker was found." })
+        if a.ui.button(755, rect(right - 170.0, y + 2.0, 170.0, 36.0), "", "Sound settings", false) { Sh.open_url(bytes("x-apple.systempreferences:com.apple.Sound-Settings.extension")) }
+        y += 76.0
+        let ms = (Sh.latency() * 1000.0 + 0.5).to_u32()
+        let _ = a.setting(r, y, "Delay from key to ear", if ms < 20 { "Too short to notice." } else if ms < 45 { "Fine for playing." } else { "Wireless headphones are slow. Use a cable or the speakers while you play." })
+        a.ui.write(rect(right - 160.0, y, 160.0, 36.0), "$ms ms", 20.0, SEMI + DIGITS, RIGHT, if ms < 45 { c.text } else { c.record })
+        y += 76.0
+        let _ = a.setting(r, y, "Recorded instruments", "Real recordings, marked with a wave in the list. The others are calculated from how the instrument works.")
+        a.ui.write(rect(right - 160.0, y, 160.0, 36.0), "${a.real} of ${a.book.instruments.len()}", 20.0, SEMI + DIGITS, RIGHT, c.text)
+        y += 76.0
+        let _ = a.setting(r, y, "MIDI keyboards", if a.midi > 0 { "Connected and ready. Everything you play goes to the chosen track." } else { "Plug one in and it works at once, also while a song plays." })
+        a.ui.write(rect(right - 160.0, y, 160.0, 36.0), "${a.midi}", 20.0, SEMI + DIGITS, RIGHT, c.text)
+        y += 76.0
+        let _ = a.setting(r, y, "Microphone", if Sh.mic_allowed() == 2 { "Allowed. Recordings stay on this computer." } else { "Fruit Band asks the first time you record. Recordings stay on this computer." })
+        if a.ui.button(756, rect(right - 170.0, y + 2.0, 170.0, 36.0), "", "Privacy settings", false) { Sh.open_url(bytes("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")) }
+    } else {
+        let _ = a.setting(r, y, "Allow agents to use the open song", "AI agents on this computer can read it, compose in it and save it as sound (MCP). Command Z takes back every change.")
+        if a.toggle(757, right - 52.0, y + 6.0, "Allow agents to use the open song", a.pref.agents) {
+            let on = !a.pref.agents
+            if Sh.agents(if on { 1 } else { 0 }) == 1 { a.pref.agents = on; a.save_at = a.now + 0.2 } else { a.tell("The connection could not be opened.") }
+        }
+        y += 92.0
+        for i in 0..AGENTS.len() {
+            let g = AGENTS[i].clone()
+            let b = rect(r.x + 24.0, y, r.w - 48.0, 48.0)
+            a.ui.fill(b, 14.0, c.field)
+            a.ui.symbol(rect(b.x + 12.0, b.y + 9.0, 30.0, 30.0), g.icon, 17.0, c.soft)
+            a.ui.write(rect(b.x + 54.0, b.y, 200.0, 48.0), g.name, 15.0, SEMI, LEFT, c.text)
+            let st = if i < a.agents.len() { a.agents[i] } else { 0 }
+            let busy = a.agent_busy == i
+            a.ui.write(rect(b.x + 230.0, b.y, 260.0, 48.0), if busy { "One moment…" } else if st == 2 { "Connected" } else if st == 1 { "On this computer" } else { "Not found on this computer" }, 14.0, PLAIN, LEFT, if st == 2 { c.good } else { c.soft })
+            if st > 0 && !busy { if a.ui.button(760 + i.to_u32(), rect(b.x + b.w - 130.0, b.y + 7.0, 118.0, 34.0), "", if st == 2 { "Disconnect" } else { "Connect" }, st == 1) { a.connect(i) } }
+            y += 54.0
+        }
+        if a.ui.button(770, rect(r.x + 24.0, y + 6.0, 250.0, 36.0), "doc.on.doc", "Copy setup for any agent", false) { Sh.copy_text(bytes("{ \"mcpServers\": { \"fruit-band\": ${entry("mcpServers", own_program())} } }")); a.tell("Copied. Paste it into the agent's MCP settings.") }
+        a.ui.write(rect(r.x + 292.0, y + 6.0, r.w - 320.0, 36.0), if a.served > 0 { "${a.served} requests answered since you opened Fruit Band." } else { "Then ask: “In Fruit Band, write a calm song in D minor.”" }, 13.5, PLAIN, LEFT, c.soft)
+    }
+    a.ui.end_panel()
+}

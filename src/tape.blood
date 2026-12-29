@@ -1,0 +1,160 @@
+namespace swara
+
+pub const ZONES: u64 = 2048
+
+/// One recording and the notes and loudness it plays. `first` counts numbers in the bank; `frames` and the loop count moments of the recording.
+@repr(C) @derive(Copy)
+pub struct Zone {
+    inst: u32, lo: u32, hi: u32, vlo: u32, vhi: u32, take: u32, takes: u32
+    first: u32, frames: u32, loop_a: u32, loop_b: u32
+    root: f32, gain: f32, rel: f32
+    /// 1 when the recording always plays to its end, as a drum does.
+    whole: u32
+    /// Odd when left and right are the same and stored once. The rest, over 256, is how many bits each packed number has.
+    single: u32
+}
+
+/// Loads the table of recordings, sorted by instrument. Without it every sound is calculated.
+@export("sw_zones")
+pub fn sw_zones(mut e: Engine, data: [Zone]) {
+    let n = std.num.min(data.len(), ZONES)
+    for i in 0..INSTRUMENTS.to_u64() { e.zone_at[i] = 0; e.zone_n[i] = 0 }
+    for i in 0..n {
+        let z = data[i]
+        e.zones[i] = z
+        if z.inst >= INSTRUMENTS { continue }
+        let k = z.inst.to_u64()
+        if e.zone_n[k] == 0 { e.zone_at[k] = i.to_u32() }
+        e.zone_n[k] += 1
+    }
+}
+
+/// 1 when an instrument plays real recordings.
+@export("sw_real")
+pub fn sw_real(e: Engine, inst: u32) -> u32 { if inst < INSTRUMENTS && e.zone_n[inst.to_u64()] > 0 { 1 } else { 0 } }
+
+/// The recording for a note, counted from 1; 0 when there is none.
+fn Engine.find_zone(e: Engine, inst: u32, note: u32, vel: f32) -> u32 {
+    let k = inst.to_u64()
+    let v = std.f32.clamp(vel * 127.0, 1.0, 127.0).to_u32()
+    for i in e.zone_at[k]..e.zone_at[k] + e.zone_n[k] {
+        let z = e.zones[i.to_u64()]
+        if note >= z.lo && note <= z.hi && v >= z.vlo && v <= z.vhi && e.order % z.takes == z.take { return i + 1 }
+    }
+    0
+}
+
+fn Voice.begin_tape(mut v: Voice, z: Zone) {
+    v.z = z
+    v.at = 0.0
+    v.wave_at = 0
+    // `root` also carries the speed a recording was stored at.
+    v.rate = std.f32.exp2((v.note.to_f32() - z.root) / 12.0)
+    v.pan = 0.0
+    v.p.rel = z.rel
+    v.p.trem = 0.0
+    v.level = z.gain * 1.4 * std.f32.pow(v.vel, 1.5)
+    v.last = v.level
+    v.env = 1.0
+    // One recording for soft and loud alike: play softer notes darker, as real ones are.
+    v.air = if z.vlo == 0 && z.vhi == 127 && z.whole == 0 { 1.0 } else { 0.0 }
+    v.body1 = Svf { a: 0.0, b: 0.0, g: 0.1, k: 1.0 }
+    v.body2 = v.body1
+    let open = 900.0 + 17000.0 * v.vel * v.vel + v.freq * 2.0
+    v.body1.tune(open, 0.7)
+    v.body2.tune(open, 0.7)
+}
+
+/// Plays a recording at the speed that gives the note, with a smooth curve through four samples.
+fn Voice.run_tape(mut v: Voice, mut mono: [f32], mut side: [f32], bend: f32, pcm: [i16]) {
+    let z = v.z
+    let first = z.first.to_u64()
+    let ch: u64 = if (z.single & 1) == 1 { 1 } else { 2 }
+    if z.single < 512 || first + (z.frames.to_u64() / BLOCK + 1) * ch * (4 + (z.single >> 8).to_u64() * 4) > pcm.len() { v.on = 0; return }
+    let rate = (v.rate * bend).to_f64()
+    let end = z.frames.to_f64() - 3.0
+    let turn = z.loop_b.to_f64()
+    let back = turn - z.loop_a.to_f64()
+    let off = if v.stage == 1 { fall(if z.whole == 1 { 0.09 } else { v.p.rel * 2.2 }) } else { 1.0 }
+    for i in 0..mono.len() {
+        if z.loop_b > 0 && v.at >= turn { v.at -= back }
+        if v.at >= end { v.on = 0; return }
+        let k = v.at.to_u64()
+        let t = (v.at - k.to_f64()).to_f32()
+        v.reach(z, k, pcm)
+        let j = k % BLOCK + 1
+        let l = curve(v.wave[j - 1].to_f32(), v.wave[j].to_f32(), v.wave[j + 1].to_f32(), v.wave[j + 2].to_f32(), t)
+        let r = if ch == 1 { l } else { curve(v.wave[j + 131].to_f32(), v.wave[j + 132].to_f32(), v.wave[j + 133].to_f32(), v.wave[j + 134].to_f32(), t) }
+        v.peak *= off
+        let g = v.last * v.peak * 0.5
+        let m = (l + r) * g
+        let s = (l - r) * g
+        if v.air > 0.0 { m = v.body1.run(m).lo; s = v.body2.run(s).lo }
+        mono[i] += m
+        side[i] += s
+        v.at += rate
+    }
+    if v.peak < 0.0002 { v.on = 0 }
+}
+
+/// Recordings are packed in blocks of 64 moments: a word with the two weights that guess the next number from the last two, one with the size of
+/// the steps, the last two numbers before the block, then what the guess missed, in `wide` bits each. So any block opens without the ones before it.
+const BLOCK: u64 = 64
+
+fn Voice.open_block(mut v: Voice, z: Zone, block: u64, at: u64, pcm: [i16]) {
+    let ch: u64 = if (z.single & 1) == 1 { 1 } else { 2 }
+    let wide = z.single >> 8
+    let bits = wide.to_u64()
+    let size = 4 + bits * 4
+    for c in 0..ch {
+        let w = z.first.to_u64() + (block * ch + c) * size
+        let o = c * 132 + at
+        // Past the last block there is only silence; what follows belongs to another recording.
+        if block > z.frames.to_u64() / BLOCK || w + size > pcm.len() { for i in 0..BLOCK { v.wave[o + 1 + i] = 0 }; continue }
+        let a = pcm[w].to_i32()
+        let b = pcm[w + 1].to_i32()
+        let h2 = pcm[w + 2].to_i32()
+        let h1 = pcm[w + 3].to_i32()
+        // The low five bits of `b` hold the size of the steps, the rest the second weight.
+        let step = (1u32 << (b & 31).to_u32()).to_i32()
+        let b2 = b >> 5
+        if at == 0 { v.wave[o] = h1.to_i16() }
+        let have: u32 = 0
+        let hold: u32 = 0
+        let next = w + 4
+        let mask = (1u32 << wide) - 1
+        let half = (1u32 << (wide - 1)).to_i32()
+        for i in 0..BLOCK {
+            if have < wide { hold = hold | ((pcm[next].to_i32() & 65535).to_u32() << have); have += 16; next += 1 }
+            let q = (hold & mask).to_i32() - half
+            hold = hold >> wide
+            have -= wide
+            let x = std.num.max(-32768, std.num.min(32767, ((a * h1 + b2 * 32 * h2) >> 14) + q * step))
+            h2 = h1
+            h1 = x
+            v.wave[o + 1 + i] = x.to_i16()
+        }
+    }
+}
+
+/// Makes sure the numbers around moment `k` are open: one before it and two after.
+fn Voice.reach(mut v: Voice, z: Zone, k: u64, pcm: [i16]) {
+    let block = k / BLOCK
+    if v.wave_at == block.to_u32() + 1 { return }
+    if v.wave_at == block.to_u32() && block > 0 {
+        for c in 0u64..2 { for i in 0u64..65 { v.wave[c * 132 + i] = v.wave[c * 132 + 64 + i] } }
+    } else { v.open_block(z, block, 0, pcm) }
+    v.open_block(z, block + 1, BLOCK, pcm)
+    v.wave_at = block.to_u32() + 1
+}
+
+fn curve(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    let x = 0.5 * (c - a)
+    let y = a - 2.5 * b + 2.0 * c - 0.5 * d
+    let w = 0.5 * (d - a) + 1.5 * (b - c)
+    ((w * t + y) * t + x) * t + b
+}
+
+/// Everything at once: microphone recordings from `pool`, instrument recordings from `pcm`.
+@export("sw_render_bank")
+pub fn sw_render_bank(mut e: Engine, mut l: [f32], mut r: [f32], pool: [f32], pcm: [i16]) { e.fill(mut l, mut r, pool, pcm) }

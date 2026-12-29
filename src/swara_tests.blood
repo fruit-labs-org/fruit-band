@@ -1,0 +1,45 @@
+namespace swara
+
+test "chords are named from their notes" {
+    // C E G, then A C E G over A, then C E G over E.
+    assert chord_name(0b0000_1001_0001, 0) == "C"
+    assert chord_name(0b0010_1001_0001, 9) == "Am7"
+    assert chord_name(0b0000_1001_0001, 4) == "C/E"
+    assert chord_name(0b0000_0000_0011, 0) == ""
+}
+
+test "the catalog matches the sound table" {
+    assert catalog().len() == INSTRUMENTS.to_u64()
+    for id in 0u32..INSTRUMENTS {
+        let drum = patch(id).kind == DRUM
+        assert drum == (id >= FIRST_KIT)
+    }
+}
+
+test "every drum pad makes a sound" {
+    for kit in 0u32..INSTRUMENTS - FIRST_KIT {
+        for pad in 0u32..PADS {
+            let h = hit(kit, pad)
+            assert h.f > 0.0 || h.n > 0.0
+        }
+    }
+}
+
+test "scales climb and stay inside one octave" {
+    for s in scales() {
+        assert s.steps[0] == 0
+        for i in 1..s.steps.len() { assert s.steps[i] > s.steps[i - 1] && s.steps[i] < 12 }
+    }
+}
+
+test "notes are in concert pitch" {
+    assert std.f32.copysign(hz(69.0) - 440.0, 1.0) < 0.01
+    assert std.f32.copysign(hz(60.0) - 261.626, 1.0) < 0.05
+}
+
+test "sine approximation stays close" {
+    for i in 0..1000 {
+        let p = i.to_f32() / 1000.0
+        assert std.f32.copysign(sin01(p) - std.f32.sin(p * std.f32.TAU), 1.0) < 0.001
+    }
+}

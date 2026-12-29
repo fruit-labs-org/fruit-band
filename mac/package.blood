@@ -1,0 +1,5 @@
+Package {
+    name: "swara_mac"
+    version: "0.2.0"
+    ffi: Ffi { symbols: ["sh_*", "sw_book", "sw_chord_name", "swara_app", "swara_mcp"] }
+}

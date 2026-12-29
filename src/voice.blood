@@ -1,0 +1,491 @@
+namespace swara
+
+pub const PARTIALS: u64 = 96
+pub const HARMONICS: u64 = 64
+
+/// One sounding note. `buf` holds partials, a string's delay line or a harmonic table.
+@repr(C)
+pub struct Voice {
+    on: u32
+    track: u32
+    note: u32
+    held: u32
+    pedal: u32
+    order: u32
+    /// Samples left before a sequenced note lets go; below 0 means a live key.
+    left: i32
+    count: u32
+    stage: u32
+    seed: u32
+    write: u32
+    p: Patch
+    h: Hit
+    freq: f32
+    vel: f32
+    level: f32
+    env: f32
+    peak: f32
+    clock: f32
+    pan: f32
+    lfo: f32
+    air: f32
+    air_k: f32
+    loss: f32
+    last: f32
+    last2: f32
+    body1: Svf
+    body2: Svf
+    tone: Svf
+    cs: [f64; 3]
+    sn: [f64; 3]
+    buf: [f32; 2048]
+    /// Which recording plays, counted from 1; 0 for a calculated sound.
+    tape: u32
+    rate: f32
+    at: f64
+    z: Zone
+    /// The opened part of the recording, 132 numbers a side, and which block it starts with, counted from 1.
+    wave: [i16; 264]
+    wave_at: u32
+}
+
+fn Voice.begin(mut v: Voice, p: Patch, note: u32, vel: f32) {
+    v.on = 1
+    v.note = note
+    v.held = 1
+    v.pedal = 0
+    v.stage = 0
+    v.p = p
+    v.freq = hz(note.to_f32())
+    v.vel = std.f32.clamp(vel, 0.02, 1.0)
+    v.env = 0.0
+    v.peak = 1.0
+    v.clock = 0.0
+    v.lfo = 0.0
+    v.last = 0.0
+    v.last2 = 0.0
+    v.write = 0
+    v.count = 0
+    v.body1 = Svf { a: 0.0, b: 0.0, g: 0.1, k: 1.0 }
+    v.body2 = v.body1
+    v.tone = v.body1
+    // Low notes sit left and high notes right, as from the player's seat.
+    v.pan = std.f32.clamp((note.to_f32() - 60.0) / 90.0, -0.35, 0.35)
+    match p.kind {
+        0 => v.begin_modal(),
+        1 => v.begin_pluck(),
+        2 => v.begin_blown(),
+        _ => v.begin_drum(),
+    }
+}
+
+// ---- Struck: piano, mallets, bells ------------------------------------------------
+
+fn Voice.add_partial(mut v: Voice, f: f32, a: f32, t: f32) {
+    let k = v.count.to_u64()
+    if k >= PARTIALS || f > SR * 0.42 || a < 0.000_05 { return }
+    let w = f * std.f32.TAU / SR
+    let r = fall(t)
+    v.buf[k] = a
+    v.buf[PARTIALS + k] = 0.0
+    v.buf[2 * PARTIALS + k] = r * std.f32.cos(w)
+    v.buf[3 * PARTIALS + k] = r * std.f32.sin(w)
+    v.count += 1
+}
+
+fn Voice.begin_modal(mut v: Voice) {
+    let p = v.p
+    let f0 = v.freq
+    let ring = std.f32.min(p.t60 * std.f32.pow(261.6 / f0, p.tilt), p.t60 * 1.9)
+    let split = std.f32.exp2(p.det / 1200.0)
+    let force = p.hard * (0.25 + 0.75 * v.vel)
+    if p.set == 0 {
+        // Stiff strings: partials stretch sharp, the hammer hides every eighth one,
+        // and a second string gives the slow, singing tail.
+        let stiff = 0.000_1 * std.f32.exp2((v.note.to_f32() - 40.0) / 14.0)
+        let knee = 500.0 + 5200.0 * force + f0 * 1.2
+        for i in 0..48 {
+            let n = (i + 1).to_f32()
+            let f = f0 * n * std.f32.sqrt((1.0 + stiff * n * n) / (1.0 + stiff))
+            let strike = std.f32.max(sin01(std.f32.fract(n / 16.4)), -1.0)
+            let x = f / knee
+            let board = f * f / (f * f + 6400.0)
+            let a = (0.12 + strike * strike) * board / (std.f32.pow(n, 0.55) * (1.0 + x * x))
+            let t = ring / (1.0 + 0.10 * (n - 1.0) + f / 5200.0)
+            v.add_partial(f, a * 0.72, t * 0.34)
+            if i < 24 { v.add_partial(f * split, a * 0.38, t) }
+        }
+    } else {
+        for i in 0..8 {
+            let m = mode(p.set, i)
+            if m.a > 0.0 {
+                let a = if i == 0 { m.a } else { m.a * (0.35 + 1.3 * force) }
+                v.add_partial(f0 * m.r, a, ring * m.t)
+                if p.det > 0.0 { v.add_partial(f0 * m.r * split, a * 0.8, ring * m.t) }
+            }
+        }
+    }
+    let sum: f32 = 0.0
+    for k in 0..v.count.to_u64() { sum += v.buf[k] * v.buf[k] }
+    v.level = std.f32.pow(v.vel, 1.5) * 0.5 / std.f32.sqrt(sum + 0.000_001)
+    v.air = p.air * v.vel
+    v.air_k = fall(0.09)
+    v.tone.tune(std.f32.clamp(f0 * 2.5, 300.0, 3200.0), 0.8)
+}
+
+fn Voice.run_modal(mut v: Voice, mut out: [f32]) {
+    let n = v.count.to_u64()
+    for k in 0..n {
+        let re = v.buf[k]
+        let im = v.buf[PARTIALS + k]
+        let c = v.buf[2 * PARTIALS + k]
+        let s = v.buf[3 * PARTIALS + k]
+        for i in 0..out.len() {
+            let t = c * re - s * im
+            im = s * re + c * im
+            re = t
+            out[i] += im
+        }
+        v.buf[k] = re
+        v.buf[PARTIALS + k] = im
+    }
+    // Drop finished partials from the end, so long notes get cheaper.
+    let left = n
+    while left > 0 && v.buf[left - 1] * v.buf[left - 1] + v.buf[PARTIALS + left - 1] * v.buf[PARTIALS + left - 1] < 0.000_000_01 { left -= 1 }
+    v.count = left.to_u32()
+    let up = 1.0 / (std.f32.max(v.p.atk, 0.0005) * SR)
+    let off = if v.stage == 1 { fall(v.p.rel) } else { 1.0 }
+    if v.p.trem > 0.0 { v.lfo = std.f32.fract(v.lfo + v.p.trem_hz * STEP_F / SR) }
+    let shake = 1.0 - v.p.trem * (0.5 + 0.5 * sin01(v.lfo))
+    let target = shake * v.level
+    let slope = (target - v.last) / STEP_F
+    if v.clock == 0.0 { v.last = target; slope = 0.0 }
+    for i in 0..out.len() {
+        let knock: f32 = 0.0
+        if v.air > 0.0001 {
+            knock = v.tone.run(noise(mut v.seed)).lo * v.air
+            v.air *= v.air_k
+        }
+        if v.env < 1.0 { v.env = std.f32.min(v.env + up, 1.0) }
+        v.peak *= off
+        v.last += slope
+        out[i] = (out[i] + knock) * v.env * v.peak * v.last
+    }
+    if left == 0 || v.peak < 0.0002 { v.on = 0 }
+}
+
+// ---- Plucked: a loop of string with losses ----------------------------------------
+
+fn Voice.begin_pluck(mut v: Voice) {
+    let p = v.p
+    let size: u64 = if p.det > 0.0 { 1024 } else { 2048 }
+    let period = std.f32.min(SR / v.freq, size.to_f32() - 8.0)
+    let n = period.to_u64() + 6
+    for i in 0..2048 { v.buf[i] = 0.0 }
+    let strings: u64 = if p.det > 0.0 { 2 } else { 1 }
+    let soft_k = std.f32.clamp(p.hard * (0.35 + 0.65 * v.vel) + v.freq / 6000.0, 0.05, 1.0)
+    for s in 0..strings {
+        let base = s * 1024
+        let one: f32 = 0.0
+        let two: f32 = 0.0
+        let mean: f32 = 0.0
+        for i in 0..n {
+            one += soft_k * (noise(mut v.seed) - one)
+            two += soft_k * (one - two)
+            v.buf[base + i] = two
+            mean += two
+        }
+        mean /= n.to_f32()
+        // Where the finger plucks removes the harmonics that have a node there.
+        let gap = std.f32.max(period * p.pick, 1.0).to_u64()
+        let sum: f32 = 0.0
+        for j in 0..n {
+            let i = n - 1 - j
+            let back = if i >= gap { i - gap } else { i + n - gap }
+            let x = v.buf[base + i] - mean
+            v.buf[base + i] = x - 0.85 * (v.buf[base + back] - (if back > i { 0.0 } else { mean }))
+        }
+        for i in 0..n { sum += v.buf[base + i] * v.buf[base + i] }
+        let k = 0.34 / std.f32.sqrt(sum / n.to_f32() + 0.000_000_1)
+        for i in 0..n { v.buf[base + i] *= k }
+    }
+    v.write = n.to_u32()
+    v.level = std.f32.pow(v.vel, 1.3)
+    v.peak = 1.0
+    if p.g1 > 0.0 { v.body1.tune(p.f1, 2.2) }
+    if p.g2 > 0.0 { v.body2.tune(p.f2, 2.4) }
+    v.tone.tune(p.cut, 0.75)
+}
+
+fn read_string(buf: [f32; 2048], base: u64, mask: u64, at: f32, w: u64) -> f32 {
+    let whole = at.to_u64()
+    let t = 1.0 - (at - whole.to_f32())
+    let i = w + mask + 1 - whole - 1
+    let a = buf[base + ((i + mask) & mask)]
+    let b = buf[base + (i & mask)]
+    let c = buf[base + ((i + 1) & mask)]
+    let d = buf[base + ((i + 2) & mask)]
+    let c1 = 0.5 * (c - a)
+    let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d
+    let c3 = 0.5 * (d - a) + 1.5 * (b - c)
+    ((c3 * t + c2) * t + c1) * t + b
+}
+
+fn Voice.run_pluck(mut v: Voice, mut out: [f32], bend: f32) {
+    let p = v.p
+    let f = v.freq * bend
+    let strings: u64 = if p.det > 0.0 { 2 } else { 1 }
+    let mask: u64 = if strings == 2 { 1023 } else { 2047 }
+    let d = std.f32.clamp(p.damp * (1.25 - 0.45 * v.vel) * std.f32.pow(261.6 / f, 0.35), 0.01, 0.5)
+    let ring = std.f32.min(p.t60 * std.f32.pow(261.6 / v.freq, p.tilt), p.t60 * 2.0)
+    let t = if v.stage == 1 { std.f32.min(p.rel, ring) } else { ring }
+    let w = std.f32.TAU * f / SR
+    let shape = std.f32.sqrt((1.0 - d) * (1.0 - d) + d * d + 2.0 * d * (1.0 - d) * std.f32.cos(w))
+    let gain = std.f32.min(std.f32.exp(-6.907755 / (f * t)) / shape, 0.99995)
+    let delay = std.f32.atan2(d * std.f32.sin(w), (1.0 - d) + d * std.f32.cos(w)) / w
+    let loud: f32 = 0.0
+    let len = SR / f - delay
+    let len2 = SR / (f * std.f32.exp2(p.det / 1200.0)) - delay
+    let top = mask.to_f32() - 4.0
+    let up = 1.0 / 24.0
+    for i in 0..out.len() {
+        let at = v.write.to_u64()
+        // A curved bridge shortens the string as it swings: the buzz of a sitar.
+        let bite = p.buzz * len * 0.022 * std.f32.min(v.last * v.last * 9.0, 1.0)
+        let y = read_string(v.buf, 0, mask, std.f32.clamp(len - bite, 3.0, top), at)
+        let x = gain * ((1.0 - d) * y + d * v.last)
+        v.last = y
+        v.buf[at & mask] = x
+        let sum = x
+        if strings == 2 {
+            let y2 = read_string(v.buf, 1024, mask, std.f32.clamp(len2, 3.0, top), at)
+            let x2 = gain * ((1.0 - d) * y2 + d * v.last2)
+            v.last2 = y2
+            v.buf[1024 + (at & mask)] = x2
+            sum = 0.7 * (sum + x2)
+        }
+        v.write = ((at + 1) & mask).to_u32()
+        loud = std.f32.max(loud, std.f32.copysign(sum, 1.0))
+        let z = sum
+        if p.g1 > 0.0 { z += p.g1 * v.body1.run(sum).bp }
+        if p.g2 > 0.0 { z += p.g2 * v.body2.run(sum).bp }
+        if p.drive > 0.0 { z = v.tone.run(soft(z * p.drive * (0.4 + 0.6 * v.vel)) / std.f32.min(p.drive, 1.6)).lo }
+        if v.env < 1.0 { v.env = std.f32.min(v.env + up, 1.0) }
+        out[i] = z * v.env * (if p.drive > 4.0 { 0.55 } else { v.level })
+    }
+    if v.clock > 0.1 && loud < 0.000_3 { v.on = 0 }
+}
+
+// ---- Held: bows, breath, reeds, pipes and voices ----------------------------------
+
+fn ridge(f: f32, at: f32, g: f32, width: f32) -> f32 {
+    if g == 0.0 { return 0.0 }
+    let x = (f - at) / (at * width)
+    g / (1.0 + x * x)
+}
+
+fn Voice.begin_blown(mut v: Voice) {
+    let p = v.p
+    let f0 = v.freq * p.oct
+    let sum: f32 = 0.0
+    let top: f32 = 0.0
+    for i in 0..HARMONICS {
+        let f = f0 * (i + 1).to_f32()
+        let x = f / p.cut
+        let body = p.base + ridge(f, p.f1, p.g1, p.width) + ridge(f, p.f2, p.g2, p.width) + ridge(f, p.f3, p.g3, p.width)
+        let a = if f > SR * 0.42 { 0.0 } else { harmonic(p.set, i + 1) * body / (1.0 + x * x * x * x) }
+        v.buf[i] = a
+        sum += a * a
+        top = std.f32.max(top, a)
+    }
+    let n: u64 = HARMONICS
+    while n > 1 && v.buf[n - 1] < top * 0.000_6 { n -= 1 }
+    v.count = n.to_u32()
+    let k = 0.30 / std.f32.sqrt(sum + 0.000_001)
+    for i in 0..n { v.buf[i] *= k }
+    for j in 0..3 {
+        // Spread starting phases, so several players do not begin as one.
+        let a = j.to_f64() * 2.1
+        v.cs[j] = std.f64.cos(a)
+        v.sn[j] = std.f64.sin(a)
+    }
+    v.level = 0.35 + 0.65 * v.vel
+    v.tone.tune(std.f32.clamp(f0 * 2.0, 300.0, 7000.0), 1.1)
+}
+
+fn Voice.run_blown(mut v: Voice, mut out: [f32], mut side: [f32], bend: f32) {
+    let p = v.p
+    let dt = STEP_F / SR
+    // Loudness: rise, settle, hold, let go.
+    let from = v.env
+    if v.stage == 1 {
+        v.env *= std.f32.exp(-dt * 4.6 / p.rel)
+        if v.env < 0.0004 { v.on = 0 }
+    } else if v.stage == 0 {
+        v.env += dt / p.atk * (1.15 - v.env * 0.6)
+        if v.env >= 1.0 { v.env = 1.0; v.stage = 2 }
+    } else {
+        v.env += (p.sus - v.env) * std.f32.min(dt / p.dec, 1.0)
+    }
+    let hold = std.f32.clamp((v.clock - p.vib_in) * 2.5, 0.0, 1.0)
+    let ready = if p.vib_in == 0.0 { 1.0 } else { hold }
+    v.lfo = std.f32.fract(v.lfo + (if p.vib > 0.0 { p.vib_hz } else { p.trem_hz }) * dt)
+    let wave = sin01(v.lfo)
+    let slide = p.scoop * std.f32.exp(-v.clock / 0.045)
+    let drift = p.vib * ready * wave - slide
+    let f = v.freq * p.oct * bend * std.f32.exp2(drift / 12.0)
+    // Playing harder opens up the upper harmonics.
+    let push = v.env * v.level
+    let q = std.f32.exp(-p.swell * 1.3 * (1.0 - push))
+    let n = v.count.to_u64()
+    let m: f32 = 1.0
+    for i in 0..n {
+        v.buf[HARMONICS + i] = v.buf[i] * m
+        m *= q
+    }
+    let players: u64 = if p.det > 0.0 { 3 } else { 1 }
+    for j in 0..players {
+        let cents = if j == 0 { 0.0 } else if j == 1 { p.det } else { 0.0 - p.det * 0.93 }
+        let w = (f * std.f32.exp2(cents / 1200.0) * std.f32.TAU / SR).to_f64()
+        let rc = std.f64.cos(w)
+        let rs = std.f64.sin(w)
+        let c = v.cs[j]
+        let s = v.sn[j]
+        for i in 0..out.len() {
+            let t = c * rc - s * rs
+            s = s * rc + c * rs
+            c = t
+            // Clenshaw: every harmonic for one multiply each.
+            let two = 2.0 * c
+            let b1: f64 = 0.0
+            let b2: f64 = 0.0
+            let k = n
+            while k > 0 {
+                k -= 1
+                let b0 = v.buf[HARMONICS + k].to_f64() + two * b1 - b2
+                b2 = b1
+                b1 = b0
+            }
+            let y = (b1 * s).to_f32()
+            if j == 0 { out[i] += y } else if j == 1 { out[i] += 0.6 * y; side[i] += 0.55 * y } else { out[i] += 0.6 * y; side[i] -= 0.55 * y }
+        }
+        let fix = 1.5 - 0.5 * (c * c + s * s)
+        v.cs[j] = c * fix
+        v.sn[j] = s * fix
+    }
+    let puff = p.air * (1.0 + 2.2 * std.f32.exp(-v.clock / 0.05))
+    let shake = 1.0 - p.trem * ready * (0.5 - 0.5 * wave)
+    let slope = (v.env - from) / STEP_F
+    let e = from
+    let scale = (if players == 3 { 0.68 } else { 1.0 }) * v.level * shake
+    for i in 0..out.len() {
+        e += slope
+        let x = out[i]
+        if puff > 0.0 { x += v.tone.run(noise(mut v.seed)).bp * puff }
+        if p.drive > 0.0 { x = soft(x * (1.0 + 2.0 * p.drive)) / (1.0 + p.drive) }
+        out[i] = x * e * scale
+        side[i] *= e * scale
+    }
+}
+
+// ---- Drums ------------------------------------------------------------------------
+
+fn Voice.begin_drum(mut v: Voice) {
+    let h = v.h
+    for i in 0..5 {
+        let s = skin(h.body, i)
+        v.buf[i] = 0.0
+        v.buf[8 + i] = s.0
+        let edge = if i == 0 { 1.0 } else { 0.55 + 0.6 * v.vel }
+        v.buf[16 + i] = if h.f > 0.0 { s.1 * h.a * edge } else { 0.0 }
+        v.buf[24 + i] = fall(h.t / (1.0 + 0.45 * i.to_f32()))
+    }
+    for i in 0..6 { v.buf[32 + i] = 0.0 }
+    v.level = std.f32.pow(v.vel, 1.4) * h.gain * 0.5
+    v.air = h.n
+    v.air_k = fall(h.nt * (0.7 + 0.3 * v.vel))
+    v.tone.tune(h.nf, if h.nk == 1 { 0.9 } else { 0.8 })
+    v.pan = (v.note.to_f32() - 5.5) * 0.05
+}
+
+fn Voice.run_drum(mut v: Voice, mut out: [f32]) {
+    let h = v.h
+    if h.lfo > 0.0 { v.lfo = std.f32.fract(v.lfo + h.lfo * STEP_F / SR) }
+    let wave = sin01(v.lfo)
+    let bend = (1.0 + h.drop * std.f32.exp(-v.clock / h.drop_t)) * (1.0 + h.lfo_f * wave)
+    if h.slide != 1.0 {
+        let far = 1.0 - std.f32.exp(-v.clock / std.f32.max(h.build, 0.35))
+        v.tone.tune(h.nf * std.f32.pow(h.slide, far), 0.9)
+    }
+    let loud: f32 = v.air
+    for k in 0..5 {
+        let a = v.buf[16 + k]
+        if a > 0.000_05 {
+            let inc = std.f32.min(h.f * v.buf[8 + k] * bend / SR, 0.45)
+            let ph = v.buf[k]
+            let r = v.buf[24 + k]
+            for i in 0..out.len() {
+                ph += inc
+                if ph >= 1.0 { ph -= 1.0 }
+                out[i] += sin01(ph) * a
+                a *= r
+            }
+            v.buf[k] = ph
+            v.buf[16 + k] = a
+            loud = std.f32.max(loud, a)
+        }
+    }
+    if v.air > 0.000_05 {
+        for i in 0..out.len() {
+            let x: f32 = 0.0
+            if h.metal == 1 {
+                // Six clashing square waves: the classic recipe for cymbals.
+                for k in 0..6 {
+                    let inc = match k { 0 => 0.00713, 1 => 0.01049, 2 => 0.01217, 3 => 0.01511, 4 => 0.01787, _ => 0.02131 }
+                    let ph = v.buf[32 + k] + inc
+                    if ph >= 1.0 { ph -= 1.0 }
+                    v.buf[32 + k] = ph
+                    x += if ph < 0.5 { 0.22 } else { -0.22 }
+                }
+                x += noise(mut v.seed) * 0.5
+            } else {
+                x = noise(mut v.seed)
+                if h.grain > 0.0 {
+                    // Single drops and sparks: mostly silence, now and then a click.
+                    let lucky = noise(mut v.seed) * 0.5 + 0.5
+                    x = if lucky < h.grain / SR { x * std.f32.min(60.0 / std.f32.sqrt(h.grain), 7.0) } else { 0.0 }
+                }
+            }
+            let b = v.tone.run(x)
+            let y = match h.nk { 0 => b.lo, 1 => b.bp * 1.5, _ => b.hi }
+            let gate: f32 = 1.0
+            let t = v.clock + i.to_f32() / SR
+            if h.clap == 1 && t < 0.034 { gate = 1.0 - 0.85 * std.f32.fract(t / 0.0115) }
+            if h.clap == 2 { gate = 1.0 - 0.9 * std.f32.fract(t / 0.013) }
+            out[i] += y * v.air * gate
+            v.air *= v.air_k
+        }
+    }
+    let off = if v.stage == 1 { fall(0.04) } else { 1.0 }
+    let up = 1.0 / std.f32.max(h.build * SR, 20.0)
+    let target = 1.0 - h.lfo_a * (0.5 + 0.5 * wave)
+    if v.clock == 0.0 { v.last = target }
+    let slope = (target - v.last) / STEP_F
+    for i in 0..out.len() {
+        if v.env < 1.0 { v.env = std.f32.min(v.env + up, 1.0) }
+        v.peak *= off
+        v.last += slope
+        out[i] = soft(out[i] * 1.2) * v.env * v.peak * v.level * v.last
+    }
+    if loud < 0.000_1 || v.peak < 0.000_3 { v.on = 0 }
+}
+
+fn Voice.run(mut v: Voice, mut out: [f32], mut side: [f32], bend: f32) {
+    match v.p.kind {
+        0 => v.run_modal(mut out),
+        1 => v.run_pluck(mut out, bend),
+        2 => v.run_blown(mut out, mut side, bend),
+        _ => v.run_drum(mut out),
+    }
+    v.clock += STEP_F / SR
+}

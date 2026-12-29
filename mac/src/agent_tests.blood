@@ -1,0 +1,84 @@
+namespace studio
+
+fn book() -> Book {
+    let kinds: [str; 2] = ["Keys", "Drums"]
+    let list: Vec<Info> = [Info { name: if i == 0 { "Grand Piano" } else if i == 23 { "Cello" } else if i == 62 { "Drum Kit" } else { "Thing $i" }, family: kinds[if i >= 62 { 1 } else { 0 }].clone(), from: "Italy", about: "", low: 21, high: 108 } for i in 0..72]
+    Book { instruments: move list, scales: [Scale { name: "Major", steps: [0, 2, 4, 5, 7, 9, 11], about: "" }, Scale { name: "Minor", steps: [0, 2, 3, 5, 7, 8, 10], about: "" }], tunes: [] }
+}
+fn app() -> App { App { ui: Ui.new(true), song: Song.new(), book: book(), pref: first_pref() } }
+
+test "an agent composes a song and one undo takes it all back" {
+    let a = app()
+    let r = a.obey("name Rain\ntempo 84\nkey D minor\nadd \"Grand Piano\" as Chords\nadd cello\nadd drum kit as Beat\nchords 1 1 8 : 1 6 3 7 : Broken, up\nnotes 2 3 : D3:2 [F3 A3]:2 -:1 A3@6:1v110\nbeat 3 1 8 Lo-fi\nset 2 volume 70 pan -20 reverb 60 look Big hall name Low line\nline 1 1:0 3:100\nset 1 instrument Cello mute on")
+    assert !r.bad
+    assert a.song.tracks.len() == 3 && a.song.name == "Rain" && a.song.bpm == 84 && a.song.root == 2 && a.song.scale == 1
+    let g = a.song.tracks[1].regions[0].clone()
+    assert g.at == BAR * 2 && g.notes.len() == 4 && g.notes[0].key == 50 && g.notes[3].at == 2880 && g.notes[3].vel == 110
+    assert a.song.tracks[1].name == "Low line" && a.song.tracks[1].room == 1.0
+    assert a.song.tracks[0].inst == 23 && a.song.tracks[0].muted && a.song.tracks[0].line.len() == 2
+    assert a.undo.len() == 1 && a.undo[0].tracks.len() == 0
+    let t = a.song_text(0)
+    assert t.contains("track 2: Low line") && t.contains("D3@0:2v92") && t.contains("snare@")
+}
+test "one wrong line changes nothing" {
+    let a = app()
+    let _ = a.obey("add piano")
+    let bad: [str; 14] = ["tempo 9", "fly", "notes 1 1 : H4:1", "notes 9 1 : C4:1", "notes 1 0 : C4:1", "notes 1 1", "beat 1 1 4 Rock", "chords 1 1 4 : 9 : Broken, up", "chords 1 1 4 : 1 : Nope", "set 1 volume", "set 1 look Nope", "add kazoo9", "notes 1 1 : [C4 E4", "key Q"]
+    for b in bad {
+        let r = a.obey("name Changed\n$b")
+        assert r.bad && a.song.name != "Changed" && a.song.tracks.len() == 1
+    }
+    assert a.undo.len() == 1
+}
+test "notes in letters, numbers and swaras" {
+    assert (pitch_of("C4", 0) ?? 0) == 60 && (pitch_of("F#3", 0) ?? 0) == 54 && (pitch_of("Bb5", 0) ?? 0) == 82 && (pitch_of("61", 0) ?? 0) == 61
+    assert (pitch_of("Sa", 2) ?? 0) == 62 && (pitch_of("Pa", 0) ?? 0) == 67 && (pitch_of("Ga'", 0) ?? 0) == 76 && (pitch_of("dha", 0) ?? 0) == 69
+    assert pitch_of("", 0).is_none() && pitch_of("Z", 0).is_none() && pitch_of("C99", 0).is_none() && pitch_of("200", 0).is_none()
+}
+test "the letters play what they play in GarageBand" {
+    let none: Vec<u32> = [0]
+    assert notes_for(0, 0, 60, 0, none)[0] == 60 && notes_for(13, 0, 60, 0, none)[0] == 61 && notes_for(38, 0, 60, 0, none)[0] == 71 && notes_for(39, 0, 60, 0, none)[0] == 77
+    assert notes_for(6, 0, 60, 0, none).len() == 0 && notes_for(18, 0, 60, 0, none).len() == 0
+    assert notes_for(0, 2, 0, 0, none)[0] == 0 && notes_for(1, 2, 0, 0, none)[0] == 1 && notes_for(17, 2, 0, 0, none)[0] == 2
+}
+test "the agent protocol answers as it should" {
+    let hi = answer_to("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{}}}") { _ => .None }
+    assert hi.contains("\"id\":1") && hi.contains("2025-03-26") && valid(hi)
+    assert answer_to("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") { _ => .None }.len() == 0
+    let list = answer_to("{\"jsonrpc\":\"2.0\",\"id\":\"a\\\"b\",\"method\":\"tools/list\"}") { _ => .None }
+    assert valid(list) && list.contains("song_edit") && list.contains("\"id\":\"a\\\"b\"")
+    let got = answer_to("{\"params\":{\"arguments\":{\"commands\":\"tempo 90\\nname }\"},\"name\":\"song_edit\"},\"id\":7,\"method\":\"tools/call\",\"jsonrpc\":\"2.0\"}") { ask => if ask == "song_edit\n{\"commands\":\"tempo 90\\nname }\"}" { .Some("+say \"hi\"") } else { .Some("-no") } }
+    assert valid(got) && got.contains("\"isError\":false") && got.contains("say \\\"hi\\\"")
+    let shut = answer_to("{\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"song_read\"}}") { _ => .None }
+    assert shut.contains("\"isError\":true") && shut.contains("Settings")
+    assert answer_to("nonsense") { _ => .None }.contains("-32700")
+    assert answer_to("{\"id\":3,\"method\":\"nope\"}") { _ => .None }.contains("-32601")
+}
+test "adding the server keeps every other setting as it was" {
+    let p = "/Applications/Fruit Band.app/Contents/MacOS/Fruit Band"
+    let olds: [str; 6] = ["", "{}", "{\n  \"theme\": \"dark\"\n}\n", "{\"mcpServers\":{}}", "{\n  \"mcpServers\": {\n    \"other\": { \"command\": \"x\", \"args\": [\"}\", \"\\\"\"] }\n  },\n  \"z\": [1, 2]\n}", "{\"a\":{\"mcpServers\":{\"no\":1}}}"]
+    for o in olds {
+        let .Some(n) = with_server(o, "mcpServers", p) else { assert false; return }
+        assert valid(n) && n.contains(p)
+        let .Some(m) = member(n, 0, "mcpServers") else { assert false; return }
+        assert member(n, m.0, "fruit-band").is_some()
+        let .Some(twice) = with_server(n, "mcpServers", p) else { assert false; return }
+        assert twice == n
+        let .Some(back) = without_server(n, "mcpServers") else { assert false; return }
+        assert valid(back) && !back.contains("fruit-band")
+        if o.contains("other") { assert member(back, (member(back, 0, "mcpServers") ?? (0, 0)).0, "other").is_some() && back.contains("\"z\": [1, 2]") }
+        if o.contains("theme") { assert back.contains("\"theme\": \"dark\"") }
+    }
+    assert with_server("{ // note\n}", "mcpServers", p).is_none() && with_server("[1]", "mcpServers", p).is_none() && with_server("{\"mcpServers\":3}", "mcpServers", p).is_none()
+}
+test "arpeggios, keys and swing" {
+    let c: Vec<Note> = [Note { at: 0, dur: 480, key: 60, vel: 100 }, Note { at: 0, dur: 480, key: 64, vel: 100 }, Note { at: 5, dur: 480, key: 67, vel: 100 }]
+    let up = arpeggio(c, 120, 0)
+    assert up.len() == 5 && up[0].key == 60 && up[1].key == 64 && up[2].key == 67 && up[3].key == 60
+    assert arpeggio(c, 120, 1)[0].key == 67
+    assert to_scale(61, 0, [0u32, 2, 4, 5, 7, 9, 11].to_vec()) == 60 && to_scale(60, 0, [0u32, 2, 4, 5, 7, 9, 11].to_vec()) == 60
+}
+test "every guide has steps" { for i in 0..GUIDES.len() { assert guide_tips(i).len() > 2 } }
+test "every note of a guide fits above its buttons" {
+    for i in 0..GUIDES.len() { for t in guide_tips(i) { let l = wrapped(t.say, 340.0, 15.0); assert l.len() >= 1 && l.len() <= 8; for x in l { assert x.len() <= 45 } } }
+}

@@ -1,0 +1,313 @@
+namespace swara
+
+/// What a track goes through, in this order: gate, low cut, EQ, compressor, drive, chorus, then volume and pan.
+pub const GATE: u32 = 0
+pub const LOWCUT: u32 = 1
+pub const BASS: u32 = 2
+pub const MID: u32 = 3
+pub const MID_HZ: u32 = 4
+pub const TREBLE: u32 = 5
+pub const PRESS: u32 = 6
+pub const DRIVE: u32 = 7
+pub const CHORUS: u32 = 8
+pub const ECHO: u32 = 9
+pub const KNOBS: u64 = 10
+
+@repr(C)
+pub struct Strip {
+    /// Gate, press, drive, chorus and echo are 0..1; bass, mid and treble are decibels; the others hertz.
+    knob: [f32; 10]
+    busy: u32
+    cut_l: Svf, cut_r: Svf, mid_l: Svf, mid_r: Svf
+    lo_l: f32, lo_r: f32, hi_l: f32, hi_r: f32
+    heard: f32
+    door: f32
+    env: f32
+    squash: f32
+    lfo: f32
+    at: u32
+    wash_l: [f32; 2048]
+    wash_r: [f32; 2048]
+}
+
+fn power(db: f32) -> f32 { std.f32.pow(10.0, db / 20.0) }
+fn size_of_wave(x: f32) -> f32 { std.f32.copysign(x, 1.0) }
+
+fn Strip.set(mut s: Strip, k: u32, x: f32) {
+    if k.to_u64() >= KNOBS { return }
+    let v = match k {
+        2 => std.f32.clamp(x, -18.0, 18.0), 3 => std.f32.clamp(x, -18.0, 18.0), 5 => std.f32.clamp(x, -18.0, 18.0)
+        1 => std.f32.clamp(x, 0.0, 1000.0), 4 => std.f32.clamp(x, 100.0, 9000.0)
+        _ => std.f32.clamp(x, 0.0, 1.0)
+    }
+    s.knob[k.to_u64()] = v
+    s.cut_l.tune(std.f32.max(s.knob[LOWCUT], 10.0), 0.7)
+    s.cut_r.g = s.cut_l.g
+    s.cut_r.k = s.cut_l.k
+    s.mid_l.tune(std.f32.max(s.knob[MID_HZ], 100.0), 0.9)
+    s.mid_r.g = s.mid_l.g
+    s.mid_r.k = s.mid_l.k
+    let b: u32 = 0
+    for i in 0..KNOBS { if i != 4 && i != 9 && s.knob[i] != 0.0 { b = 1 } }
+    s.busy = b
+}
+
+fn Strip.run(mut s: Strip, mut l: [f32], mut r: [f32]) {
+    s.squash = 1.0
+    if s.busy == 0 { return }
+    let top: f32 = 0.0
+    for i in 0..l.len() { top = std.f32.max(top, std.f32.max(size_of_wave(l[i]), size_of_wave(r[i]))) }
+    // Gate: shuts out room noise between words, opens at once.
+    if s.knob[GATE] > 0.0 {
+        s.heard = std.f32.max(top, s.heard * 0.99)
+        let want = if s.heard > power(-66.0 + 40.0 * s.knob[GATE]) { 1.0 } else { 0.0 }
+        let from = s.door
+        s.door += (want - s.door) * (if want > s.door { 0.5 } else { 0.012 })
+        for i in 0..l.len() {
+            let g = from + (s.door - from) * i.to_f32() / STEP_F
+            l[i] *= g
+            r[i] *= g
+        }
+    }
+    if s.knob[LOWCUT] > 0.0 { for i in 0..l.len() { l[i] = s.cut_l.run(l[i]).hi; r[i] = s.cut_r.run(r[i]).hi } }
+    if s.knob[BASS] != 0.0 || s.knob[TREBLE] != 0.0 {
+        let a = 1.0 - std.f32.exp(-std.f32.TAU * 160.0 / SR)
+        let w = std.f32.tan(std.f32.PI * 3000.0 / SR)
+        let b = w / (1.0 + w)
+        let low = power(s.knob[BASS]) - 1.0
+        let high = power(s.knob[TREBLE]) - 1.0
+        for i in 0..l.len() {
+            s.lo_l += a * (l[i] - s.lo_l)
+            s.lo_r += a * (r[i] - s.lo_r)
+            let vl = (l[i] - s.hi_l) * b
+            let vr = (r[i] - s.hi_r) * b
+            let dull_l = vl + s.hi_l
+            let dull_r = vr + s.hi_r
+            s.hi_l = dull_l + vl
+            s.hi_r = dull_r + vr
+            l[i] += low * s.lo_l + high * (l[i] - dull_l)
+            r[i] += low * s.lo_r + high * (r[i] - dull_r)
+        }
+    }
+    if s.knob[MID] != 0.0 {
+        let m = power(s.knob[MID]) - 1.0
+        for i in 0..l.len() { l[i] += m * s.mid_l.run(l[i]).bp; r[i] += m * s.mid_r.run(r[i]).bp }
+    }
+    if s.knob[PRESS] > 0.0 {
+        // One knob: a lower threshold, a firmer grip and matching make-up gain.
+        let k = s.knob[PRESS]
+        let edge = -16.0 - 18.0 * k
+        let hold = 1.0 - 1.0 / (1.5 + 4.5 * k)
+        let lift = power(-(edge + 12.0) * hold * 0.6)
+        let quick = 1.0 - std.f32.exp(-1.0 / (0.004 * SR))
+        let slow = 1.0 - std.f32.exp(-1.0 / (0.14 * SR))
+        for i in 0..l.len() {
+            let x = std.f32.max(size_of_wave(l[i]), size_of_wave(r[i]))
+            s.env += (x - s.env) * (if x > s.env { quick } else { slow })
+            let over = 20.0 * std.f32.log10(s.env + 0.000_01) - edge
+            let g = if over > 0.0 { power(-over * hold) } else { 1.0 }
+            s.squash = std.f32.min(s.squash, g)
+            l[i] *= g * lift
+            r[i] *= g * lift
+        }
+    }
+    if s.knob[DRIVE] > 0.0 {
+        let k = 1.0 + 14.0 * s.knob[DRIVE] * s.knob[DRIVE]
+        let back = 1.0 / std.f32.pow(k, 0.62)
+        for i in 0..l.len() { l[i] = soft(l[i] * k) * back; r[i] = soft(r[i] * k) * back }
+    }
+    if s.knob[CHORUS] > 0.0 {
+        let mix = s.knob[CHORUS] * 0.7
+        s.lfo = std.f32.fract(s.lfo + 0.7 * STEP_F / SR)
+        let next = std.f32.fract(s.lfo + 0.7 * STEP_F / SR)
+        for i in 0..l.len() {
+            let w = s.at.to_u64() & 2047
+            s.wash_l[w] = l[i]
+            s.wash_r[w] = r[i]
+            let t = i.to_f32() / STEP_F
+            let a = sin01(s.lfo) + (sin01(next) - sin01(s.lfo)) * t
+            l[i] += mix * tap(s.wash_l, w, 620.0 + 190.0 * a)
+            r[i] += mix * tap(s.wash_r, w, 700.0 - 190.0 * a)
+            s.at = ((s.at + 1) & 2047)
+        }
+    }
+}
+
+fn tap(b: [f32; 2048], w: u64, back: f32) -> f32 {
+    let k = back.to_u64()
+    let t = back - k.to_f32()
+    b[(w + 2048 - k) & 2047] * (1.0 - t) + b[(w + 2047 - k) & 2047] * t
+}
+
+// ---- Echo -------------------------------------------------------------------------
+
+/// Echoes that jump from side to side, in time with the song.
+@repr(C)
+pub struct Echo { l: [f32; 98304], r: [f32; 98304], at: u32, beats: f32, again: f32, dark_l: f32, dark_r: f32, ring: f32 }
+
+fn Echo.run(mut e: Echo, x: [f32; 32], mut l: [f32; 32], mut r: [f32; 32], bpm: f32) {
+    let top: f32 = 0.0
+    for i in 0..STEP { top = std.f32.max(top, size_of_wave(x[i])) }
+    if top > 0.000_01 { e.ring = 12.0 } else { e.ring -= STEP_F / SR }
+    if e.ring <= 0.0 { return }
+    let size: u64 = 98304
+    let back = std.f32.clamp(e.beats * 60.0 / bpm * SR, 64.0, 98000.0).to_u64()
+    for i in 0..STEP {
+        let w = e.at.to_u64()
+        let j = (w + size - back) % size
+        let a = e.l[j]
+        let b = e.r[j]
+        e.dark_l += 0.42 * (a - e.dark_l)
+        e.dark_r += 0.42 * (b - e.dark_r)
+        e.l[w] = x[i] + e.dark_r * e.again
+        e.r[w] = e.dark_l * std.f32.max(e.again, 0.45)
+        l[i] += a
+        r[i] += b
+        e.at = ((w + 1) % size).to_u32()
+    }
+}
+
+// ---- Curves -----------------------------------------------------------------------
+
+/// A point of a volume or pan line. `what` is track + 256 * (0 volume, 1 pan).
+@repr(C) @derive(Copy)
+pub struct Point { at: u32, what: u32, value: f32, spare: u32 }
+
+/// Volume and pan lines, sorted by what and then by time. Three numbers a point: ticks, what, value in thousandths (pan: 1000 is the middle).
+@export("sw_curves")
+pub fn sw_curves(mut e: Engine, data: [u32]) {
+    let n = std.num.min(data.len() / 3, 512)
+    for i in 0..n {
+        let v = data[i * 3 + 2].to_f32() / 1000.0
+        e.points[i] = Point { at: data[i * 3], what: data[i * 3 + 1], value: if data[i * 3 + 1] >= 256 { v - 1.0 } else { v }, spare: 0 }
+    }
+    e.point_count = n.to_u32()
+}
+
+fn Engine.follow_curves(mut e: Engine) {
+    for i in 0..TRACKS { e.ride[i] = 1.0; e.lean[i] = 0.0 }
+    let n = e.point_count.to_u64()
+    let i: u64 = 0
+    while i < n {
+        let what = e.points[i].what
+        let v = e.points[i].value
+        while i < n && e.points[i].what == what {
+            let p = e.points[i]
+            if p.at.to_f64() <= e.pos {
+                v = p.value
+                if i + 1 < n && e.points[i + 1].what == what {
+                    let q = e.points[i + 1]
+                    if q.at.to_f64() > e.pos { v = p.value + (q.value - p.value) * ((e.pos - p.at.to_f64()) / (q.at - p.at).to_f64()).to_f32() }
+                }
+            }
+            i += 1
+        }
+        let t = (what % 256).to_u64()
+        if t < TRACKS { if what >= 256 { e.lean[t] = v } else { e.ride[t] = v } }
+    }
+}
+
+// ---- Loudness ---------------------------------------------------------------------
+
+/// Loudness as streaming services measure it (ITU-R BS.1770), and a limiter that looks 2 ms ahead.
+@repr(C)
+pub struct Master {
+    push: f32
+    line_l: [f32; 96], line_r: [f32; 96], need: [f32; 96], ease: [f32; 96]
+    at: u32
+    room: f32
+    held: f32
+    // two filters a channel: b0 b1 b2 a1 a2 share one set of numbers, kept as state here
+    z: [f64; 8]
+    sum: f64
+    run: u32
+    blocks: [f64; 32]
+    block: u32
+    /// How many 0.4 s windows fell on each tenth of a decibel from -70 to +5.
+    count: [u32; 750]
+}
+
+fn Master.filter(mut m: Master, x: f64, k: u64) -> f64 {
+    let y = 1.535_124_859_586_97 * x + m.z[k]
+    m.z[k] = -2.691_696_189_406_38 * x + 1.690_659_293_182_41 * y + m.z[k + 1]
+    m.z[k + 1] = 1.198_392_810_852_85 * x - 0.732_480_774_215_85 * y
+    let w = y + m.z[k + 2]
+    m.z[k + 2] = -2.0 * y + 1.990_047_454_833_98 * w + m.z[k + 3]
+    m.z[k + 3] = y - 0.990_072_250_366_21 * w
+    w
+}
+
+fn lufs(power: f64) -> f64 { if power < 0.000_000_000_1 { -100.0 } else { -0.691 + 10.0 * std.f64.log10(power) } }
+
+fn Master.window(m: Master, n: u32) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..n { s += m.blocks[((m.block + 32 - 1 - i) % 32).to_u64()] }
+    s / n.to_f64()
+}
+
+fn Master.run(mut m: Master, mut l: [f32; 32], mut r: [f32; 32]) {
+    let gain = power(m.push)
+    for i in 0..STEP {
+        let a = l[i] * gain
+        let b = r[i] * gain
+        let k = m.at.to_u64()
+        let top = std.f32.max(size_of_wave(a), size_of_wave(b))
+        m.need[k] = if top > 0.89 { 0.89 / top } else { 1.0 }
+        // The strictest demand of the next 2 ms, eased in over the same 2 ms: loud, never cut off.
+        let low: f32 = 1.0
+        for j in 0..96 { low = std.f32.min(low, m.need[j]) }
+        m.held = std.f32.min(low, m.held + (1.0 - m.held) * 0.000_2)
+        m.ease[k] = m.held
+        let g: f32 = 0.0
+        for j in 0..96 { g += m.ease[j] }
+        g /= 96.0
+        let next = if k == 95 { 0 } else { k + 1 }
+        let x = m.line_l[next]
+        let y = m.line_r[next]
+        m.line_l[k] = a
+        m.line_r[k] = b
+        m.at = next.to_u32()
+        m.room = std.f32.min(m.room, g)
+        l[i] = x * g
+        r[i] = y * g
+        let p = m.filter(l[i].to_f64(), 0)
+        let q = m.filter(r[i].to_f64(), 4)
+        m.sum += p * p + q * q
+        m.run += 1
+        if m.run == 4800 {
+            m.blocks[(m.block % 32).to_u64()] = m.sum / 4800.0
+            m.block += 1
+            m.sum = 0.0
+            m.run = 0
+            if m.block >= 4 {
+                let v = lufs(m.window(4))
+                if v > -70.0 { m.count[std.f64.clamp((v + 70.0) * 10.0, 0.0, 749.0).to_u64()] += 1 }
+            }
+        }
+    }
+}
+
+fn Master.average(m: Master, from: u64) -> f64 {
+    let s: f64 = 0.0
+    let n: f64 = 0.0
+    for i in from..750 {
+        let c = m.count[i].to_f64()
+        if c > 0.0 { s += c * std.f64.pow(10.0, (i.to_f64() / 10.0 - 69.95 + 0.691) / 10.0); n += c }
+    }
+    if n == 0.0 { -100.0 } else { lufs(s / n) }
+}
+
+/// Loudness now, over 3 seconds and over everything since the last reset, then how far the limiter pulls down (dB).
+@export("sw_loudness")
+pub fn sw_loudness(mut e: Engine, mut out: [f32]) {
+    if out.len() < 4 { return }
+    out[0] = if e.master.block < 4 { -100.0 } else { lufs(e.master.window(4)).to_f32() }
+    out[1] = if e.master.block < 30 { out[0] } else { lufs(e.master.window(30)).to_f32() }
+    let rough = e.master.average(0)
+    out[2] = if rough < -60.0 { rough.to_f32() } else { e.master.average(std.f64.max((rough - 10.0 + 70.0) * 10.0, 0.0).to_u64()).to_f32() }
+    out[3] = 20.0 * std.f32.log10(std.f32.max(e.master.room, 0.0001))
+    e.master.room = 1.0
+}
+
+@export("sw_loudness_reset")
+pub fn sw_loudness_reset(mut e: Engine) { for i in 0..750 { e.master.count[i] = 0 } }

@@ -1,0 +1,61 @@
+/// A short piece written for Fruit Band, so there is something to hear and take apart at once.
+namespace studio
+
+fn line(track: u32, text: str, at: u32, vel: u32) -> Vec<Note> {
+    let _ = track
+    let out: Vec<Note> = []
+    let t = at
+    for s in read_tune(text) {
+        let d = (s.beats * 480.0).to_u32()
+        // 0 is a rest.
+        if s.note > 0 { out.push(Note { at: t, dur: d * 9 / 10, key: s.note, vel: vel }) }
+        t += d
+    }
+    out
+}
+fn part(mut s: Song, track: u64, name: str, at: u32, bars: u32, loops: u32, move notes: Vec<Note>) {
+    let id = s.fresh()
+    s.tracks[track].regions.push(Region { id: id, at: at * BAR, len: bars * BAR, loops: loops, skip: 0, name: name.clone(), notes: move notes, first: 0, count: 0 })
+}
+
+/// Sixteen bars in Mohanam (C D E G A), 92 beats a minute.
+pub fn demo() -> Song {
+    let s = Song.new()
+    s.name = "Morning in Mohanam"
+    s.bpm = 92
+    s.scale = 2
+    s.metro = false
+    s.cycle_b = BAR * 8
+    let _ = s.add_track("Bansuri", 29, false)
+    let _ = s.add_track("Grand Piano", 0, false)
+    let _ = s.add_track("Veena", 16, false)
+    let _ = s.add_track("String Section", 25, false)
+    let _ = s.add_track("Tabla", 64, false)
+    s.tracks[0].vol = 0.86; s.tracks[0].room = 0.7
+    s.tracks[1].vol = 0.72; s.tracks[1].pan = -0.2
+    s.tracks[2].vol = 0.7; s.tracks[2].pan = 0.3
+    s.tracks[3].vol = 0.52; s.tracks[3].room = 0.8
+    s.tracks[4].vol = 0.74
+    part(mut s, 0, "Song", 4, 4, 1, line(0, "76:1.5 79:0.5 81:2 79:1 76:1 74:2 72:1 74:1 76:1.5 74:0.5 72:2 69:2", 0, 92))
+    part(mut s, 0, "Answer", 8, 4, 1, line(0, "79:1 81:1 84:2 81:1 79:1 76:2 74:1 76:1 79:1 76:1 74:1 72:3", 0, 98))
+    part(mut s, 0, "Last word", 12, 4, 1, line(0, "76:1 79:1 81:1 84:1 86:1.5 84:0.5 81:2 79:1 76:1 74:1 76:1 72:4", 0, 96))
+    let chords: [[u32; 4]; 4] = [[48, 60, 64, 67], [45, 57, 60, 64], [43, 55, 59, 62], [48, 60, 64, 67]]
+    let piano: Vec<Note> = []
+    let strings: Vec<Note> = []
+    for b in 0u32..4u32 {
+        let c = chords[b.to_u64()]
+        for i in 0u32..8u32 { let up: [u64; 8] = [0, 1, 2, 3, 2, 1, 2, 3]; piano.push(Note { at: b * BAR + i * 240, dur: 420, key: c[up[i.to_u64()]], vel: if i % 4 == 0 { 84 } else { 62 } }) }
+        for k in 1..4u64 { strings.push(Note { at: b * BAR, dur: BAR - 40, key: c[k], vel: 70 }) }
+    }
+    part(mut s, 1, "Broken chords", 0, 4, 4, move piano)
+    part(mut s, 3, "Held chords", 8, 4, 2, move strings)
+    part(mut s, 2, "Veena answers", 6, 2, 1, line(2, "0:2 60:0.5 62:0.5 64:0.5 67:0.5 69:1 67:1 64:0.5 62:0.5 60:1", 0, 88))
+    part(mut s, 2, "Veena answers", 10, 2, 1, line(2, "0:2 72:0.5 69:0.5 67:0.5 64:0.5 67:0.5 64:0.5 62:0.5 60:0.5 62:1 60:1", 0, 90))
+    let beat: Vec<Note> = []
+    let hits: [[u32; 3]; 10] = [[0, 0, 100], [240, 1, 72], [480, 2, 84], [600, 1, 60], [720, 3, 78], [960, 0, 92], [1200, 1, 70], [1440, 4, 86], [1560, 2, 62], [1680, 1, 74]]
+    for h in hits { beat.push(Note { at: h[0], dur: 100, key: h[1], vel: h[2] }) }
+    part(mut s, 4, "Tala", 2, 1, 13, move beat)
+    s.bars = 20
+    s.fit()
+    s
+}

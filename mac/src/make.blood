@@ -1,0 +1,336 @@
+/// Ready parts: drum patterns, chords, bass lines and melodies in the song's key, and whole songs to start from.
+namespace studio
+
+pub struct Part { name: str, len: u32, notes: Vec<Note> }
+
+// ---- Drum patterns ----------------------------------------------------------------
+
+/// Rows of "pad:strokes". A stroke is a loudness from 1 to 9, a dot is silence. `step` is one place in ticks.
+pub struct Beat { name: str, about: str, kit: u32, step: u32, rows: str }
+
+pub const BEATS: [Beat; 22] = [
+    Beat { name: "Pop", about: "Kick, snare and steady hats", kit: 62, step: 120, rows: "0:9.....6.9.......|1:....9.......9...|2:7.5.7.5.7.5.7.5." }
+    Beat { name: "Rock", about: "Straight and loud", kit: 62, step: 120, rows: "0:9.......9.7.....|1:....9.......9...|2:8.6.8.6.8.6.8.6." }
+    Beat { name: "Ballad", about: "Slow, with a rim click", kit: 62, step: 120, rows: "0:8.........6.....|9:....7.......7...|2:5...4...5...4..." }
+    Beat { name: "Funk", about: "Busy kick, soft extra snares", kit: 62, step: 120, rows: "0:9..6..7...9..6..|1:....9..3.3..9..3|2:7676767676767676" }
+    Beat { name: "Boom bap", about: "Classic hip-hop", kit: 62, step: 120, rows: "0:9......6..9.....|1:....9.......9...|2:7.5.7.5.7.5.7.57" }
+    Beat { name: "Lo-fi", about: "Lazy and quiet", kit: 62, step: 120, rows: "0:7......5..6.....|1:....6.......6...|2:4.3.4.3.4.3.4.3.|9:..........3....." }
+    Beat { name: "Trap", about: "Deep kick and rolling hats", kit: 63, step: 60, rows: "0:9...........7.......9...........|10:................9...............|2:7...6...7...6...7.7.6...7777666." }
+    Beat { name: "House", about: "Four on the floor", kit: 63, step: 120, rows: "0:9...9...9...9...|3:..7...7...7...7.|10:....8.......8...|11:4.3.4.3.4.3.4.3." }
+    Beat { name: "Techno", about: "Driving and dark", kit: 63, step: 120, rows: "0:9...9...9...9...|2:..7...7...7...7.|9:...4..4....4..4.|7:5..............." }
+    Beat { name: "Disco", about: "Open hats between the beats", kit: 62, step: 120, rows: "0:9...9...9...9...|1:....9.......9...|3:..7...7...7...7.|2:6...6...6...6..." }
+    Beat { name: "Reggaeton", about: "The dembow", kit: 63, step: 120, rows: "0:9...9...9...9...|1:...8..8....8..8.|2:5.5.5.5.5.5.5.5." }
+    Beat { name: "Reggae", about: "One drop", kit: 62, step: 120, rows: "0:........9.......|9:........8.......|2:6.4.7.4.6.4.7.4." }
+    Beat { name: "Bossa nova", about: "Brazil, with a rim clave", kit: 62, step: 120, rows: "0:7..57..57..57..5|9:7..7...7..7..7..|2:4343434343434343" }
+    Beat { name: "March", about: "Snare on every beat", kit: 62, step: 120, rows: "0:9.......9.......|1:7.557.557.557777" }
+    Beat { name: "Latin", about: "Congas, claves and bell", kit: 66, step: 120, rows: "0:..............78|1:....6..7....6...|2:7...........7...|7:7..7..7...7.7...|6:6.4.6.4.6.4.6.4.|8:3333333333333333" }
+    Beat { name: "Djembe circle", about: "West Africa", kit: 67, step: 120, rows: "0:9.......8.......|1:..6.7.6...6.7.6.|2:............8...|8:6..6..6..6..6.6." }
+    Beat { name: "Keherwa", about: "Eight beats, North India", kit: 64, step: 240, rows: "7:8.......|4:.6......|0:..7..6.7|3:...5....|6:.....5..|8:......7." }
+    Beat { name: "Teental", about: "Sixteen beats, the great cycle", kit: 64, step: 480, rows: "7:9..78..77......8|8:.77..77......77.|1:.........66.....|10:...........67..." }
+    Beat { name: "Dadra", about: "Six beats, light and swinging", kit: 64, step: 160, rows: "7:8.....8.....|8:.6.....6....|0:..6..6..6..6|1:....5.....5.|4:...6.....6.." }
+    Beat { name: "Adi tala", about: "Eight beats, South India", kit: 65, step: 240, rows: "0:8...7...8...7...|1:..6...6...6...6.|2:......7.......8.|3:.5.5.5.5.5.5.565|7:...........6.6.." }
+    Beat { name: "Bhangra", about: "Dhol for dancing", kit: 69, step: 120, rows: "3:9.....7.9.......|1:...6..6....6.76.|0:........8..7....|10:....5.......5..." }
+    Beat { name: "Parai", about: "Tamil street drums", kit: 69, step: 120, rows: "6:9..7..7.9..7..7.|7:..6..6.6..6..676|8:9.......8......." }
+]
+
+/// Reads rows of strokes into notes that fill whole bars.
+pub fn strokes(rows: str, step: u32) -> Part {
+    let out: Vec<Note> = []
+    let long: u64 = 0
+    for row in rows.split("|") {
+        let two = row.split(":")
+        if two.len() != 2 { continue }
+        let pad = (std.num.parse_u64(two[0]) ?? 0).to_u32()
+        long = std.num.max(long, two[1].len())
+        for i in 0..two[1].len() {
+            let c = two[1].byte(i)
+            if c >= 49 && c <= 57 { out.push(Note { at: i.to_u32() * step, dur: std.num.min(step, 120), key: pad, vel: (c - 48).to_u32() * 13 + 8 }) }
+        }
+    }
+    Part { name: "", len: bars_of(long.to_u32() * step) * BAR, notes: move out }
+}
+pub fn beat(i: u64) -> Part { let b = BEATS[i]; let p = strokes(b.rows, b.step); p.name = b.name.clone(); p }
+
+// ---- Chords -----------------------------------------------------------------------
+
+/// Steps of the scale, one chord a bar.
+pub struct Steps { name: str, steps: str }
+pub const CHORDS_OF: [Steps; 14] = [
+    Steps { name: "Anthem  1 5 6 4", steps: "1 5 6 4" }, Steps { name: "Emotional  6 4 1 5", steps: "6 4 1 5" }, Steps { name: "Fifties  1 6 4 5", steps: "1 6 4 5" }
+    Steps { name: "Hopeful  4 1 5 6", steps: "4 1 5 6" }, Steps { name: "Simple  1 4 5 4", steps: "1 4 5 4" }, Steps { name: "Jazz  2 5 1 6", steps: "2 5 1 6" }
+    Steps { name: "Canon  1 5 6 3 4 1 4 5", steps: "1 5 6 3 4 1 4 5" }, Steps { name: "Dreamy  4 5 3 6", steps: "4 5 3 6" }, Steps { name: "Dark  1 6 3 7", steps: "1 6 3 7" }
+    Steps { name: "Epic  6 7 1 1", steps: "6 7 1 1" }, Steps { name: "Blues, 12 bars", steps: "1 1 1 1 4 4 1 1 5 4 1 5" }, Steps { name: "Floating  1 4", steps: "1 1 4 4" }
+    Steps { name: "Falling  1 7 6 5", steps: "1 7 6 5" }, Steps { name: "One chord, a drone", steps: "1" }
+]
+/// How the chord is played. Pairs of start and length in sixteenths; `up` spreads it note by note.
+pub const STYLES: [str; 12] = ["Held chords", "Steady beats", "Off the beat", "Strummed", "Broken, up", "Broken, up and down", "Piano ballad", "Bass, long notes", "Bass, steady", "Bass, bouncing", "Bass, walking", "Melody idea"]
+
+pub fn chords(which: u64, style: u64, root: u32, scale: [u32]) -> Part {
+    chords_from(CHORDS_OF[which].steps, if style >= 7 { STYLES[style] } else { CHORDS_OF[which].name }, style, root, scale)
+}
+pub fn chords_from(steps: str, name: str, style: u64, root: u32, scale: [u32]) -> Part {
+    let out: Vec<Note> = []
+    let bar: u32 = 0
+    let seed: u32 = 7 + steps.len().to_u32() * 31 + steps.byte(0).to_u32()
+    let last: u32 = 0
+    for w in steps.split(" ") {
+        if w.len() == 0 { continue }
+        let d = std.num.clamp(std.num.parse_u64(w) ?? 1, 1, 7) - 1
+        let c = chord_of(d, 60 + root, scale)
+        // Bass, then the three notes close to the middle of the piano.
+        let up: Vec<u32> = [c[1], c[2], c[3]]
+        for i in 0..3u64 { if up[i] > 71 { up[i] -= 12 } }
+        up.sort()
+        let at = bar * BAR
+        let low = if c[0] > 58 { c[0] - 24 } else { c[0] - 12 }
+        match style {
+            0 => { out.push(note(at, 1900, c[0], 74)); for k in up { out.push(note(at, 1900, k, 72)) } }
+            1 => { for q in 0u32..4u32 { for k in up { out.push(note(at + q * 480, 400, k, if q == 0 { 88 } else { 70 })) } }; out.push(note(at, 1800, c[0], 80)) }
+            2 => { for q in 0u32..4u32 { for k in up { out.push(note(at + q * 480 + 240, 160, k, 78)) } } }
+            3 => { let hits: [[u32; 2]; 6] = [[0, 96], [480, 82], [720, 66], [1200, 70], [1440, 86], [1680, 62]]; for h in hits { let n: u32 = 0; let down = h[0] % 480 == 0; for i in 0..4u64 { let k = if down { i } else { 3 - i }; let key = if k == 0 { c[0] } else { up[k - 1] }; if down || k > 0 { out.push(note(at + h[0] + n * 11, 230, key, h[1])) }; n += 1 } } }
+            4 => { let all: [u32; 4] = [c[0], up[0], up[1], up[2]]; for i in 0u32..8u32 { out.push(note(at + i * 240, 420, all[(i % 4).to_u64()] + if i >= 4 { 12 } else { 0 }, if i % 4 == 0 { 86 } else { 66 })) } }
+            5 => { let all: [u32; 8] = [c[0], up[0], up[1], up[2], up[0] + 12, up[2], up[1], up[0]]; for i in 0u32..8u32 { out.push(note(at + i * 240, 420, all[i.to_u64()], if i % 4 == 0 { 84 } else { 64 })) } }
+            6 => { out.push(note(at, 1800, c[0] - 12, 78)); out.push(note(at + 960, 900, c[0], 60)); for q in 0u32..4u32 { for k in up { out.push(note(at + q * 480, 460, k, if q == 0 { 74 } else { 56 })) } } }
+            7 => out.push(note(at, 1860, low, 92))
+            8 => { for q in 0u32..8u32 { out.push(note(at + q * 240, 210, low, if q % 4 == 0 { 100 } else { 80 })) } }
+            9 => { for q in 0u32..8u32 { out.push(note(at + q * 240, 190, low + if q % 2 == 1 { 12 } else { 0 }, if q % 2 == 0 { 100 } else { 78 })) } }
+            10 => { let next = [low, low + c[2] - c[1], low + c[3] - c[1], low + c[2] - c[1] + 2]; for q in 0..4u64 { out.push(note(at + q.to_u32() * 480, 440, next[q], if q == 0 { 98 } else { 82 })) } }
+            _ => {
+                // Chord notes on the strong beats, neighbours between; the same seed gives the same tune.
+                let t: u32 = 0
+                while t < 1920 {
+                    seed = (seed * 75 + 74) % 65537
+                    let long: u32 = if t % 960 == 0 && seed % 3 == 0 { 720 } else if seed % 4 == 0 { 240 } else { 480 }
+                    if t + long > 1920 { long = 1920 - t }
+                    let key = up[(seed / 7 % 3).to_u64()] + 12
+                    if t % 480 != 0 && last > 0 { key = near(last, if seed % 2 == 0 { 1 } else { -1 }, root, scale) }
+                    if seed % 9 != 5 { out.push(note(at + t, long * 9 / 10, key, if t % 960 == 0 { 94 } else { 78 })) }
+                    last = key
+                    t += long
+                }
+            }
+        }
+        bar += 1
+    }
+    Part { name: name.clone(), len: bar * BAR, notes: move out }
+}
+fn note(at: u32, dur: u32, key: u32, vel: u32) -> Note { Note { at: at, dur: dur, key: std.num.clamp(key, 12, 115), vel: vel } }
+
+pub fn in_scale(key: u32, root: u32, scale: [u32]) -> bool { for s in scale { if (root + s) % 12 == key % 12 { return true } }; false }
+/// The next note of the scale above or below.
+pub fn near(key: u32, by: i64, root: u32, scale: [u32]) -> u32 {
+    let k = key.to_i64()
+    for _i in 0..12 { k += by; if k < 1 || k > 126 { return key }; if in_scale(k.to_u32(), root, scale) { return k.to_u32() } }
+    key
+}
+/// Moves a note that is outside the scale to the nearest one inside.
+pub fn to_scale(key: u32, root: u32, scale: [u32]) -> u32 {
+    for d in 0u32..7u32 {
+        if key >= d && in_scale(key - d, root, scale) { return key - d }
+        if key + d < 128 && in_scale(key + d, root, scale) { return key + d }
+    }
+    key
+}
+
+/// Turns chords into single notes that run up, down or both, one every `step` ticks.
+pub fn arpeggio(notes: [Note], step: u32, way: u32) -> Vec<Note> {
+    let left: Vec<Note> = notes.to_vec()
+    let out: Vec<Note> = []
+    left.sort_by { x, y => (x.at * 128 + x.key).cmp(y.at * 128 + y.key) }
+    let i: u64 = 0
+    while i < left.len() {
+        let j = i
+        let end = left[i].at + left[i].dur
+        while j < left.len() && left[j].at < left[i].at + 30 { end = std.num.max(end, left[j].at + left[j].dur); j += 1 }
+        let n = (j - i).to_u32()
+        if n < 2 { out.push(left[i]); i = j; continue }
+        let from = left[i].at / step * step
+        let k: u32 = 0
+        let round = if way == 2 && n > 2 { n * 2 - 2 } else { n }
+        while from + k * step < end {
+            let q = k % round
+            let m = if way == 1 { n - 1 - q } else if q < n { q } else { round - q }
+            let x = left[i + m.to_u64()]
+            out.push(Note { at: from + k * step, dur: step * 9 / 10, key: x.key, vel: if k % round == 0 { x.vel } else { x.vel * 4 / 5 + 1 } })
+            k += 1
+        }
+        i = j
+    }
+    out
+}
+/// Small differences in time and loudness, as a person makes them.
+pub fn loosen(mut notes: Vec<Note>, seed: u32) {
+    let s = seed % 65537
+    for i in 0..notes.len() {
+        s = (s * 75 + 74) % 65537
+        let t = notes[i].at + s % 17
+        notes[i].at = if t > 8 { t - 8 } else { 0 }
+        s = (s * 75 + 74) % 65537
+        notes[i].vel = std.num.clamp(notes[i].vel + s % 21, 11, 137) - 10
+    }
+}
+/// Lines notes up with the grid; every second one comes later by `swing` of a step.
+pub fn line_up(mut notes: Vec<Note>, grid: u32, swing: f64) {
+    for i in 0..notes.len() {
+        let k = (notes[i].at + grid / 2) / grid
+        notes[i].at = k * grid + if k % 2 == 1 { (grid.to_f64() * swing).to_u32() } else { 0 }
+    }
+}
+
+// ---- Effects in one press ---------------------------------------------------------
+
+pub struct Look { name: str, about: str, fx: [f64; 10], room: f64 }
+pub const LOOKS: [Look; 14] = [
+    Look { name: "Clean", about: "No effects", fx: [0.0, 0.0, 0.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0], room: 0.5 }
+    Look { name: "Singing", about: "Clear, even, a little room", fx: [0.15, 90.0, 0.0, -2.0, 350.0, 3.5, 0.5, 0.0, 0.0, 0.08], room: 0.62 }
+    Look { name: "Podcast", about: "Close and calm, no room", fx: [0.4, 80.0, 2.0, -2.5, 400.0, 2.5, 0.7, 0.0, 0.0, 0.0], room: 0.5 }
+    Look { name: "Rap", about: "Up front, with bite", fx: [0.35, 100.0, 0.0, 2.0, 2800.0, 3.0, 0.85, 0.12, 0.0, 0.05], room: 0.53 }
+    Look { name: "Dreamy voice", about: "Wide, with echo", fx: [0.1, 120.0, -2.0, 0.0, 1000.0, 4.0, 0.5, 0.0, 0.45, 0.35], room: 0.85 }
+    Look { name: "Telephone", about: "Small and thin", fx: [0.0, 520.0, -14.0, 9.0, 1500.0, -14.0, 0.8, 0.35, 0.0, 0.0], room: 0.4 }
+    Look { name: "Warm", about: "More body, softer top", fx: [0.0, 0.0, 3.0, 0.0, 1000.0, -3.0, 0.2, 0.12, 0.0, 0.0], room: 0.5 }
+    Look { name: "Bright", about: "Air and detail", fx: [0.0, 60.0, -1.0, 0.0, 1000.0, 5.0, 0.2, 0.0, 0.0, 0.0], room: 0.5 }
+    Look { name: "Punchy", about: "For drums and bass", fx: [0.0, 0.0, 3.0, -2.0, 450.0, 2.5, 0.75, 0.08, 0.0, 0.0], room: 0.4 }
+    Look { name: "Lo-fi", about: "An old tape", fx: [0.0, 110.0, 1.0, 2.0, 900.0, -10.0, 0.5, 0.4, 0.2, 0.0], room: 0.45 }
+    Look { name: "Crunch", about: "Pushed until it growls", fx: [0.0, 90.0, 0.0, 3.0, 800.0, 0.0, 0.3, 0.75, 0.0, 0.0], room: 0.45 }
+    Look { name: "Wide", about: "Spread out left and right", fx: [0.0, 0.0, 0.0, 0.0, 1000.0, 1.5, 0.0, 0.0, 0.7, 0.0], room: 0.6 }
+    Look { name: "Echo", about: "Repeats in time", fx: [0.0, 0.0, 0.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.6], room: 0.55 }
+    Look { name: "Big hall", about: "Far away and grand", fx: [0.0, 80.0, 0.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0], room: 1.0 }
+]
+pub fn Track.wear(mut t: Track, k: u64) { t.fx = LOOKS[k].fx.to_vec(); t.room = LOOKS[k].room }
+
+// ---- Songs to start from ----------------------------------------------------------
+
+pub struct Template { name: str, about: str, icon: u32 }
+pub const TEMPLATES: [Template; 14] = [
+    Template { name: "Empty", about: "One piano, nothing else", icon: 0 }
+    Template { name: "Pop", about: "Piano, guitar, bass, strings, drums", icon: 9 }
+    Template { name: "Hip-hop", about: "Felt piano over boom bap", icon: 63 }
+    Template { name: "Trap", about: "Deep bass and rolling hats", icon: 61 }
+    Template { name: "Lo-fi", about: "Lazy beat, warm keys", icon: 2 }
+    Template { name: "Dance", about: "Four on the floor", icon: 60 }
+    Template { name: "Rock", about: "Two guitars, bass and drums", icon: 11 }
+    Template { name: "Film score", about: "Strings, horns, piano and drums", icon: 25 }
+    Template { name: "Carnatic", about: "Veena and mridangam in Kalyani", icon: 16 }
+    Template { name: "Hindustani", about: "Bansuri, sitar and tabla in Yaman", icon: 29 }
+    Template { name: "Folk song", about: "Guitar, banjo and your voice", icon: 17 }
+    Template { name: "Podcast", about: "Two microphones and an opening tune", icon: 100 }
+    Template { name: "Reel or Short", about: "A 30 second bed under your voice", icon: 100 }
+    Template { name: "Demo", about: "Morning in Mohanam, a finished piece", icon: 21 }
+]
+
+fn seat(mut s: Song, name: str, inst: u32, look: u64, vol: f64, pan: f64) -> u64 {
+    let k = s.add_track(name, inst, inst == 100) ?? 0
+    if inst == 100 { s.tracks[k].inst = 0 }
+    s.tracks[k].wear(look)
+    s.tracks[k].vol = vol; s.tracks[k].pan = pan
+    k
+}
+fn lay(mut s: Song, track: u64, move p: Part, bar: u32, bars: u32) {
+    let id = s.fresh()
+    s.tracks[track].regions.push(Region { id: id, at: bar * BAR, len: p.len, loops: std.num.max(bars * BAR / p.len, 1), skip: 0, name: p.name.clone(), notes: move p.notes, first: 0, count: 0 })
+}
+fn start(name: str, bpm: u32, root: u32, scale: u32, bars: u32) -> Song {
+    let s = Song.new()
+    s.name = name.clone(); s.bpm = bpm; s.root = root; s.scale = scale; s.metro = false; s.bars = bars; s.cycle_b = std.num.min(bars, 8) * BAR
+    s
+}
+const MAJOR: [u32; 7] = [0, 2, 4, 5, 7, 9, 11]
+const MINOR: [u32; 7] = [0, 2, 3, 5, 7, 8, 10]
+
+pub fn template(i: u64) -> Song {
+    match i {
+        1 => {
+            let s = start("Pop song", 104, 7, 0, 24)
+            let p = seat(mut s, "Grand Piano", 0, 7, 0.76, -0.15); let g = seat(mut s, "Acoustic Guitar", 9, 0, 0.62, 0.35); let b = seat(mut s, "Bass Guitar", 12, 8, 0.78, 0.0); let v = seat(mut s, "String Section", 25, 11, 0.5, 0.0); let d = seat(mut s, "Drum Kit", 62, 8, 0.8, 0.0); let m = seat(mut s, "Your voice", 100, 1, 0.82, 0.0)
+            lay(mut s, p, chords(0, 6, 7, MAJOR), 0, 16); lay(mut s, g, chords(0, 3, 7, MAJOR), 4, 12); lay(mut s, b, chords(0, 8, 7, MAJOR), 4, 12); lay(mut s, v, chords(0, 0, 7, MAJOR), 8, 8); lay(mut s, d, beat(0), 4, 12)
+            let _ = m
+            s
+        }
+        2 => {
+            let s = start("Hip-hop", 88, 9, 1, 24)
+            let p = seat(mut s, "Felt Piano", 1, 9, 0.74, 0.0); let b = seat(mut s, "Bass Guitar", 12, 6, 0.82, 0.0); let d = seat(mut s, "Drum Kit", 62, 8, 0.84, 0.0); let m = seat(mut s, "Your voice", 100, 3, 0.84, 0.0)
+            s.swing = 0.2
+            lay(mut s, p, chords(8, 5, 9, MINOR), 0, 16); lay(mut s, b, chords(8, 7, 9, MINOR), 2, 12)
+            let hits = beat(4); line_up(mut hits.notes, 120, 0.2); lay(mut s, d, move hits, 2, 14)
+            let _ = m
+            s
+        }
+        3 => {
+            let s = start("Trap", 140, 0, 10, 24)
+            let k = seat(mut s, "Glockenspiel", 49, 12, 0.5, 0.2); let c = seat(mut s, "Synth Pad", 60, 11, 0.5, 0.0); let b = seat(mut s, "Synth Bass", 61, 10, 0.8, 0.0); let d = seat(mut s, "Electronic Kit", 63, 8, 0.86, 0.0); let m = seat(mut s, "Your voice", 100, 3, 0.84, 0.0)
+            lay(mut s, k, chords(8, 4, 0, MINOR), 0, 16); lay(mut s, c, chords(8, 0, 0, MINOR), 4, 12); lay(mut s, b, chords(8, 7, 0, MINOR), 4, 12); lay(mut s, d, beat(6), 4, 12)
+            let _ = m
+            s
+        }
+        4 => {
+            let s = start("Lo-fi", 76, 5, 0, 24)
+            let p = seat(mut s, "Electric Piano", 2, 9, 0.76, 0.0); let g = seat(mut s, "Electric Guitar", 10, 9, 0.52, 0.3); let b = seat(mut s, "Double Bass", 12, 6, 0.74, 0.0); let d = seat(mut s, "Drum Kit", 62, 9, 0.72, 0.0)
+            s.tracks[b].name = "Bass Guitar"
+            s.swing = 0.25
+            lay(mut s, p, chords(5, 0, 5, MAJOR), 0, 16); lay(mut s, g, chords(5, 11, 5, MAJOR), 8, 8); lay(mut s, b, chords(5, 7, 5, MAJOR), 4, 12)
+            let hits = beat(5); line_up(mut hits.notes, 120, 0.25); lay(mut s, d, move hits, 4, 12)
+            s
+        }
+        5 => {
+            let s = start("Dance", 124, 9, 1, 32)
+            let c = seat(mut s, "Synth Pad", 60, 11, 0.55, 0.0); let l = seat(mut s, "Synth Lead", 59, 12, 0.5, 0.1); let b = seat(mut s, "Synth Bass", 61, 8, 0.76, 0.0); let p = seat(mut s, "Grand Piano", 0, 7, 0.62, -0.1); let d = seat(mut s, "Electronic Kit", 63, 8, 0.84, 0.0)
+            lay(mut s, c, chords(1, 0, 9, MINOR), 0, 24); lay(mut s, p, chords(1, 2, 9, MINOR), 8, 16); lay(mut s, l, chords(1, 5, 9, MINOR), 16, 8); lay(mut s, b, chords(1, 9, 9, MINOR), 8, 16); lay(mut s, d, beat(7), 4, 20)
+            s
+        }
+        6 => {
+            let s = start("Rock", 132, 4, 1, 24)
+            let g = seat(mut s, "Rock Guitar", 11, 0, 0.6, -0.5); let h = seat(mut s, "Electric Guitar", 10, 10, 0.56, 0.5); let b = seat(mut s, "Bass Guitar", 12, 10, 0.78, 0.0); let d = seat(mut s, "Drum Kit", 62, 8, 0.86, 0.0); let m = seat(mut s, "Your voice", 100, 1, 0.84, 0.0)
+            lay(mut s, g, chords(9, 7, 4, MINOR), 4, 12); lay(mut s, h, chords(9, 5, 4, MINOR), 0, 16); lay(mut s, b, chords(9, 8, 4, MINOR), 4, 12); lay(mut s, d, beat(1), 4, 12)
+            let _ = m
+            s
+        }
+        7 => {
+            let s = start("Film score", 72, 2, 1, 32)
+            let v = seat(mut s, "String Section", 25, 13, 0.66, 0.0); let c = seat(mut s, "Cello", 23, 13, 0.62, 0.25); let h = seat(mut s, "French Horn", 43, 13, 0.6, -0.3); let p = seat(mut s, "Grand Piano", 0, 13, 0.6, 0.0); let t = seat(mut s, "Taiko", 68, 13, 0.76, 0.0)
+            lay(mut s, p, chords(8, 5, 2, MINOR), 0, 24); lay(mut s, v, chords(8, 0, 2, MINOR), 4, 20); lay(mut s, c, chords(8, 7, 2, MINOR), 8, 16); lay(mut s, h, chords(8, 11, 2, MINOR), 12, 12)
+            let hits = strokes("0:9.......7.....6.|1:......5.....5..5", 120); hits.name = "Big drums"; lay(mut s, t, move hits, 12, 12)
+            s.tracks[v].line = [Dot { at: 4 * BAR, v: 0.4 }, Dot { at: 12 * BAR, v: 1.0 }, Dot { at: 23 * BAR, v: 1.0 }, Dot { at: 24 * BAR, v: 0.3 }]
+            s
+        }
+        8 => {
+            let s = start("Kalyani", 80, 0, 6, 24)
+            let v = seat(mut s, "Veena", 16, 6, 0.8, 0.0); let n = seat(mut s, "Violin", 22, 13, 0.62, 0.3); let m = seat(mut s, "Mridangam", 65, 8, 0.78, 0.0)
+            let tune: Part = Part { name: "Kalyani", len: BAR * 4, notes: line(0, "60:1 62:1 64:1 66:1 67:2 69:1 71:1 72:2 71:1 69:1 67:1 66:1 64:2", 0, 92) }
+            let answer: Part = Part { name: "Answer", len: BAR * 4, notes: line(0, "72:1 74:1 76:2 74:1 72:1 71:1 69:1 67:1 69:1 71:2 72:4", 0, 84) }
+            lay(mut s, v, move tune, 0, 4); lay(mut s, n, move answer, 4, 4); lay(mut s, m, beat(19), 2, 14)
+            s
+        }
+        9 => {
+            let s = start("Yaman", 76, 2, 6, 24)
+            let b = seat(mut s, "Bansuri", 29, 13, 0.78, 0.0); let g = seat(mut s, "Sitar", 15, 0, 0.62, 0.35); let t = seat(mut s, "Tabla", 64, 8, 0.78, 0.0); let h = seat(mut s, "Harmonium", 7, 6, 0.4, -0.3)
+            let tune: Part = Part { name: "Yaman", len: BAR * 4, notes: line(0, "61:1 64:1 66:2 68:1 69:1 71:2 73:1 74:3 73:1 71:1 69:1 68:1", 0, 88) }
+            let answer: Part = Part { name: "Sitar", len: BAR * 4, notes: line(0, "62:0.5 64:0.5 66:1 68:1 66:1 64:1 62:1 61:1 62:1 0:1 66:0.5 68:0.5 69:1 68:1 66:1 64:1 62:3", 0, 92) }
+            lay(mut s, b, move tune, 0, 4); lay(mut s, g, move answer, 4, 4); lay(mut s, t, beat(16), 2, 14); lay(mut s, h, chords(13, 0, 2, MAJOR), 0, 16)
+            s
+        }
+        10 => {
+            let s = start("Folk song", 96, 0, 0, 24)
+            let g = seat(mut s, "Acoustic Guitar", 9, 7, 0.76, -0.2); let j = seat(mut s, "Banjo", 17, 0, 0.55, 0.4); let b = seat(mut s, "Double Bass", 24, 6, 0.6, 0.0); let m = seat(mut s, "Your voice", 100, 1, 0.86, 0.0)
+            lay(mut s, g, chords(4, 3, 0, MAJOR), 0, 16); lay(mut s, j, chords(4, 5, 0, MAJOR), 4, 12); lay(mut s, b, chords(4, 7, 0, MAJOR), 4, 12)
+            let _ = m
+            s
+        }
+        11 => {
+            let s = start("Podcast", 100, 0, 0, 120)
+            let _ = seat(mut s, "Host", 100, 2, 0.86, 0.0); let _ = seat(mut s, "Guest", 100, 2, 0.86, 0.0); let p = seat(mut s, "Opening tune", 2, 0, 0.6, 0.0); let b = seat(mut s, "Bass", 12, 8, 0.6, 0.0); let d = seat(mut s, "Drums", 62, 0, 0.6, 0.0)
+            lay(mut s, p, chords(0, 1, 0, MAJOR), 0, 4); lay(mut s, b, chords(0, 8, 0, MAJOR), 0, 4); lay(mut s, d, beat(0), 0, 4)
+            s.count_in = false; s.push = 4.0
+            s
+        }
+        12 => {
+            let s = start("Reel", 112, 7, 0, 16)
+            let v = seat(mut s, "Your voice", 100, 3, 0.88, 0.0); let p = seat(mut s, "Marimba", 46, 0, 0.62, -0.2); let b = seat(mut s, "Bass Guitar", 12, 8, 0.7, 0.0); let c = seat(mut s, "Ukulele", 13, 0, 0.6, 0.3); let d = seat(mut s, "Drum Kit", 62, 8, 0.72, 0.0)
+            lay(mut s, p, chords(3, 4, 7, MAJOR), 0, 12); lay(mut s, c, chords(3, 2, 7, MAJOR), 4, 8); lay(mut s, b, chords(3, 9, 7, MAJOR), 4, 8); lay(mut s, d, beat(9), 2, 10)
+            s.push = 5.0
+            let _ = v
+            s
+        }
+        13 => demo()
+        _ => { let s = Song.new(); let _ = s.add_track("Grand Piano", 0, false); s }
+    }
+}

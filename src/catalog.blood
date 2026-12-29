@@ -1,0 +1,197 @@
+namespace swara
+
+@derive(std.Json)
+pub struct Info { name: str, family: str, from: str, about: str, low: u32, high: u32 }
+
+fn info(name: str, family: str, from: str, low: u32, high: u32, about: str) -> Info {
+    Info { name: name.clone(), family: family.clone(), from: from.clone(), about: about.clone(), low: low, high: high }
+}
+
+pub fn catalog() -> Vec<Info> {
+    let c: Vec<Info> = []
+    c.push(info("Grand Piano", "Keys", "Italy", 21, 108, "Hammers on steel strings. Good for everything."))
+    c.push(info("Felt Piano", "Keys", "Germany", 21, 108, "A soft, close upright with felt on the hammers."))
+    c.push(info("Electric Piano", "Keys", "USA", 28, 96, "Warm struck tines, made for soul and jazz."))
+    c.push(info("Harpsichord", "Keys", "Flanders", 29, 89, "Plucked strings and the sound of the baroque."))
+    c.push(info("Celesta", "Keys", "France", 60, 108, "Small steel plates, light as a music box."))
+    c.push(info("Pipe Organ", "Keys", "Germany", 36, 96, "Air through pipes in a large hall."))
+    c.push(info("Jazz Organ", "Keys", "USA", 36, 96, "Spinning tones for gospel, blues and rock."))
+    c.push(info("Harmonium", "Keys", "India", 48, 84, "Hand-pumped reeds for bhajans and qawwali."))
+    c.push(info("Accordion", "Keys", "Austria", 41, 93, "Two reeds a note, tuned slightly apart."))
+    c.push(info("Acoustic Guitar", "Plucked strings", "Spain", 40, 83, "Six strings on a wooden body."))
+    c.push(info("Electric Guitar", "Plucked strings", "USA", 40, 88, "Clean tone with a little warmth."))
+    c.push(info("Rock Guitar", "Plucked strings", "USA", 40, 88, "Heavy distortion. Hold two notes for power chords."))
+    c.push(info("Bass Guitar", "Plucked strings", "USA", 28, 60, "The low line that holds a song together."))
+    c.push(info("Ukulele", "Plucked strings", "Hawaii", 60, 88, "Four short nylon strings, bright and quick."))
+    c.push(info("Harp", "Plucked strings", "Ireland", 24, 103, "Long ringing strings. Slide across the keys."))
+    c.push(info("Sitar", "Plucked strings", "India", 48, 84, "A curved bridge gives every note its buzz."))
+    c.push(info("Veena", "Plucked strings", "India", 40, 80, "The deep voice of Carnatic music. Bend with the arrows."))
+    c.push(info("Banjo", "Plucked strings", "West Africa and USA", 48, 86, "Strings over a drum skin, short and bright."))
+    c.push(info("Oud", "Plucked strings", "Iraq", 40, 79, "A round-backed lute with no frets."))
+    c.push(info("Koto", "Plucked strings", "Japan", 48, 88, "Thirteen strings with a clear, sharp pluck."))
+    c.push(info("Pipa", "Plucked strings", "China", 45, 93, "A pear-shaped lute, crisp and fast."))
+    c.push(info("Kora", "Plucked strings", "Senegal and Mali", 41, 81, "A harp built on half a calabash."))
+    c.push(info("Violin", "Bowed strings", "Italy", 55, 100, "The singing top of the string family."))
+    c.push(info("Cello", "Bowed strings", "Italy", 36, 76, "Close to the range of the human voice."))
+    c.push(info("Double Bass", "Bowed strings", "Austria", 28, 60, "The floor of the orchestra."))
+    c.push(info("String Section", "Bowed strings", "Europe", 36, 96, "Many players at once. Good for chords."))
+    c.push(info("Erhu", "Bowed strings", "China", 62, 93, "Two strings and a voice full of slides."))
+    c.push(info("Sarangi", "Bowed strings", "India", 48, 79, "Said to be the closest instrument to singing."))
+    c.push(info("Flute", "Flutes", "Europe", 60, 96, "Clear and light, with a gentle shake."))
+    c.push(info("Bansuri", "Flutes", "India", 55, 86, "Bamboo, breath and slow slides."))
+    c.push(info("Shakuhachi", "Flutes", "Japan", 57, 86, "More wind than note, on purpose."))
+    c.push(info("Pan Flute", "Flutes", "Andes", 55, 91, "A row of pipes with a breathy start."))
+    c.push(info("Ocarina", "Flutes", "Central America", 60, 89, "A clay whistle, round and pure."))
+    c.push(info("Tin Whistle", "Flutes", "Ireland", 62, 98, "Small, quick and made for dancing."))
+    c.push(info("Clarinet", "Reeds and brass", "Germany", 50, 91, "Hollow and dark below, bright above."))
+    c.push(info("Oboe", "Reeds and brass", "France", 58, 91, "The note an orchestra tunes to."))
+    c.push(info("Saxophone", "Reeds and brass", "Belgium", 49, 81, "Between a reed and a voice."))
+    c.push(info("Nadaswaram", "Reeds and brass", "South India", 55, 86, "The loud, lucky sound of a Tamil wedding."))
+    c.push(info("Shehnai", "Reeds and brass", "North India", 57, 86, "Played at the door on happy days."))
+    c.push(info("Bagpipes", "Reeds and brass", "Scotland", 55, 81, "One level, always on. Try long notes."))
+    c.push(info("Harmonica", "Reeds and brass", "Germany", 55, 91, "A pocketful of reeds for blues and folk."))
+    c.push(info("Trumpet", "Reeds and brass", "Germany", 54, 86, "Bright, and brighter when played hard."))
+    c.push(info("Trombone", "Reeds and brass", "Belgium", 40, 72, "A slide instead of valves."))
+    c.push(info("French Horn", "Reeds and brass", "Germany", 41, 77, "Round and far away."))
+    c.push(info("Tuba", "Reeds and brass", "Germany", 28, 58, "The deepest brass."))
+    c.push(info("Didgeridoo", "Reeds and brass", "Australia", 33, 53, "One long drone. Stay on the low keys."))
+    c.push(info("Marimba", "Bells and mallets", "Guatemala", 45, 96, "Rosewood bars, warm and short."))
+    c.push(info("Xylophone", "Bells and mallets", "Southeast Asia", 60, 108, "Hard mallets on hard wood."))
+    c.push(info("Vibraphone", "Bells and mallets", "USA", 53, 89, "Metal bars with spinning fans below."))
+    c.push(info("Glockenspiel", "Bells and mallets", "Germany", 67, 108, "Small steel bars that cut through anything."))
+    c.push(info("Tubular Bells", "Bells and mallets", "England", 55, 77, "Church bells you can play a tune on."))
+    c.push(info("Music Box", "Bells and mallets", "Switzerland", 60, 100, "Tiny teeth of steel."))
+    c.push(info("Kalimba", "Bells and mallets", "Zimbabwe", 55, 88, "Metal tongues under your thumbs."))
+    c.push(info("Steelpan", "Bells and mallets", "Trinidad", 55, 88, "An oil drum, hammered into tune."))
+    c.push(info("Handpan", "Bells and mallets", "Switzerland", 50, 79, "Slow, calm and hard to play badly."))
+    c.push(info("Gamelan", "Bells and mallets", "Indonesia", 50, 91, "Pairs of bronze keys tuned apart so they shimmer."))
+    c.push(info("Singing Bowl", "Bells and mallets", "Himalaya", 48, 79, "Rings for a very long time."))
+    c.push(info("Santoor", "Bells and mallets", "Persia and Kashmir", 48, 91, "Light hammers on pairs of strings."))
+    c.push(info("Choir", "Voice and synth", "Everywhere", 43, 84, "A group singing one open vowel."))
+    c.push(info("Synth Lead", "Voice and synth", "Electronic", 40, 96, "A sharp line for the front of a mix."))
+    c.push(info("Synth Pad", "Voice and synth", "Electronic", 36, 88, "Slow and wide. Hold a chord."))
+    c.push(info("Synth Bass", "Voice and synth", "Electronic", 28, 60, "Short and heavy, for dance music."))
+    c.push(info("Drum Kit", "Drums", "USA", 0, 11, "Kick,Snare,Hi-hat,Open hat,Low tom,Mid tom,High tom,Crash,Ride,Rim,Clap,Pedal hat"))
+    c.push(info("Electronic Kit", "Drums", "Japan", 0, 11, "Deep kick,Snare,Hi-hat,Open hat,Low tom,Mid tom,High tom,Cymbal,Cowbell,Rim,Clap,Shaker"))
+    c.push(info("Tabla", "Drums", "North India", 0, 11, "Na,Tin,Te,Ti,Ge,Ghe,Ka,Dha,Dhin,Tun,Ta,Re"))
+    c.push(info("Mridangam", "Drums", "South India", 0, 11, "Tha,Dhi,Thom,Nam,Dhin,Cha,Ki,Ta,Gumki,Arai,Tham,Ka"))
+    c.push(info("Latin Percussion", "Drums", "Cuba", 0, 11, "Low conga,High conga,Slap,Low bongo,High bongo,Timbale,Cowbell,Claves,Shaker,Guiro,High agogo,Low agogo"))
+    c.push(info("Djembe", "Drums", "Guinea and Mali", 0, 11, "Bass,Tone,Slap,Mute,Dunun,Sangban,Kenkeni,Low bell,High bell,Shaker,Talking drum,Log"))
+    c.push(info("Taiko", "Drums", "Japan", 0, 11, "O-daiko,Chu-daiko,Okedo,Shime,Rim,Sticks,Low hand,High hand,Bell,Gong,Hyoshigi,Muted"))
+    c.push(info("Dhol and Parai", "Drums", "India", 0, 11, "Dhol bass,Dhol snap,Flick,Both,Slide,Dholak,Parai,Parai snap,Parai low,Manjira,Clap,Jingle"))
+    c.push(info("Nature Sounds", "Sound effects", "Outdoors", 0, 11, "Rain,Thunder,Wind,Ocean,Bird,Cricket,Fire,Drop,Stream,Owl,Frog,Heartbeat"))
+    c.push(info("Film and Game Sounds", "Sound effects", "Studio", 0, 11, "Whoosh,Impact,Riser,Fall,Laser,Coin,Jump,Power up,Siren,Explosion,Vinyl,Applause"))
+    c
+}
+
+@derive(std.Json)
+pub struct Scale { name: str, steps: Vec<u32>, about: str }
+
+fn scale(name: str, steps: [u32], about: str) -> Scale {
+    Scale { name: name.clone(), steps: steps.to_vec(), about: about.clone() }
+}
+
+pub fn scales() -> Vec<Scale> {
+    let s: Vec<Scale> = []
+    s.push(scale("Major", [0, 2, 4, 5, 7, 9, 11], "Happy and open"))
+    s.push(scale("Minor", [0, 2, 3, 5, 7, 8, 10], "Sad and serious"))
+    s.push(scale("Pentatonic, Mohanam", [0, 2, 4, 7, 9], "Five notes that always agree"))
+    s.push(scale("Minor pentatonic", [0, 3, 5, 7, 10], "Rock and folk solos"))
+    s.push(scale("Blues", [0, 3, 5, 6, 7, 10], "Bent and smoky"))
+    s.push(scale("Dorian, Kharaharapriya", [0, 2, 3, 5, 7, 9, 10], "Minor with some light in it"))
+    s.push(scale("Lydian, Kalyani, Yaman", [0, 2, 4, 6, 7, 9, 11], "Evening and wonder"))
+    s.push(scale("Mayamalavagowla, Bhairav", [0, 1, 4, 5, 7, 8, 11], "The first Carnatic lesson"))
+    s.push(scale("Hindolam, Malkauns", [0, 3, 5, 8, 10], "Late night and calm"))
+    s.push(scale("Hijaz", [0, 1, 4, 5, 7, 8, 10], "Middle East and Spain"))
+    s.push(scale("Harmonic minor", [0, 2, 3, 5, 7, 8, 11], "Classical drama"))
+    s.push(scale("Hirajoshi", [0, 2, 3, 7, 8], "Old Japan"))
+    s.push(scale("All twelve notes", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "No help, full freedom"))
+    s
+}
+
+/// Tunes in the public domain, as note:beats.
+@derive(std.Json)
+pub struct Tune { name: str, from: str, bpm: u32, notes: str }
+
+fn tune(name: str, from: str, bpm: u32, notes: str) -> Tune {
+    Tune { name: name.clone(), from: from.clone(), bpm: bpm, notes: notes.clone() }
+}
+
+pub fn tunes() -> Vec<Tune> {
+    let t: Vec<Tune> = []
+    t.push(tune("Twinkle Twinkle", "France", 100, "60:1 60:1 67:1 67:1 69:1 69:1 67:2 65:1 65:1 64:1 64:1 62:1 62:1 60:2 67:1 67:1 65:1 65:1 64:1 64:1 62:2 67:1 67:1 65:1 65:1 64:1 64:1 62:2 60:1 60:1 67:1 67:1 69:1 69:1 67:2 65:1 65:1 64:1 64:1 62:1 62:1 60:2"))
+    t.push(tune("Mary Had a Little Lamb", "USA", 110, "64:1 62:1 60:1 62:1 64:1 64:1 64:2 62:1 62:1 62:2 64:1 67:1 67:2 64:1 62:1 60:1 62:1 64:1 64:1 64:1 64:1 62:1 62:1 64:1 62:1 60:4"))
+    t.push(tune("Happy Birthday", "USA", 100, "67:0.75 67:0.25 69:1 67:1 72:1 71:2 67:0.75 67:0.25 69:1 67:1 74:1 72:2 67:0.75 67:0.25 79:1 76:1 72:1 71:1 69:1 77:0.75 77:0.25 76:1 72:1 74:1 72:2"))
+    t.push(tune("Ode to Joy", "Beethoven", 110, "64:1 64:1 65:1 67:1 67:1 65:1 64:1 62:1 60:1 60:1 62:1 64:1 64:1.5 62:0.5 62:2 64:1 64:1 65:1 67:1 67:1 65:1 64:1 62:1 60:1 60:1 62:1 64:1 62:1.5 60:0.5 60:2"))
+    t.push(tune("Frere Jacques", "France", 110, "60:1 62:1 64:1 60:1 60:1 62:1 64:1 60:1 64:1 65:1 67:2 64:1 65:1 67:2 67:0.5 69:0.5 67:0.5 65:0.5 64:1 60:1 67:0.5 69:0.5 67:0.5 65:0.5 64:1 60:1 60:1 55:1 60:2 60:1 55:1 60:2"))
+    t.push(tune("Jingle Bells", "Pierpont", 140, "64:1 64:1 64:2 64:1 64:1 64:2 64:1 67:1 60:1.5 62:0.5 64:4 65:1 65:1 65:1.5 65:0.5 65:1 64:1 64:1 64:0.5 64:0.5 64:1 62:1 62:1 64:1 62:2 67:2 64:1 64:1 64:2 64:1 64:1 64:2 64:1 67:1 60:1.5 62:0.5 64:4 65:1 65:1 65:1.5 65:0.5 65:1 64:1 64:1 64:0.5 64:0.5 67:1 67:1 65:1 62:1 60:4"))
+    t.push(tune("Fur Elise, opening", "Beethoven", 70, "76:0.5 75:0.5 76:0.5 75:0.5 76:0.5 71:0.5 74:0.5 72:0.5 69:1 60:0.5 64:0.5 69:0.5 71:1 64:0.5 68:0.5 71:0.5 72:1 64:0.5 76:0.5 75:0.5 76:0.5 75:0.5 76:0.5 71:0.5 74:0.5 72:0.5 69:1 60:0.5 64:0.5 69:0.5 71:1 64:0.5 72:0.5 71:0.5 69:2"))
+    t.push(tune("Sarali Varisai, first lesson", "Carnatic", 80, "60:1 61:1 64:1 65:1 67:1 68:1 71:1 72:1 72:1 71:1 68:1 67:1 65:1 64:1 61:1 60:1"))
+    t.push(tune("Mohanam, up and down", "Carnatic", 90, "60:1 62:1 64:1 67:1 69:1 72:2 72:1 69:1 67:1 64:1 62:1 60:2"))
+    t
+}
+
+@derive(std.Json)
+pub struct Book { instruments: Vec<Info>, scales: Vec<Scale>, tunes: Vec<Tune> }
+
+/// Writes everything the page needs to know as JSON. Returns the length, or 0 if it does not fit.
+@export("sw_book")
+pub fn sw_book(mut out: [u8]) -> u32 {
+    let text = std.json.encode(Book { instruments: catalog(), scales: scales(), tunes: tunes() })
+    put(text, mut out)
+}
+
+fn put(text: str, mut out: [u8]) -> u32 {
+    if text.len() > out.len() { return 0 }
+    for i in 0..text.len() { out[i] = text.byte(i) }
+    text.len().to_u32()
+}
+
+// ---- Harmony ----------------------------------------------------------------------
+
+/// The name of the chord formed by a set of pitch classes (one bit each), for example "Am7".
+@export("sw_chord_name")
+pub fn sw_chord_name(classes: u32, bass: u32, mut out: [u8]) -> u32 { put(chord_name(classes, bass), mut out) }
+
+pub fn chord_name(classes: u32, bass: u32) -> str {
+    let names = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+    for k in 0u32..12u32 {
+        let root = (bass + k) % 12
+        let turned = ((classes >> root) | (classes << (12 - root))) & 4095
+        let kind = match turned {
+            0b0000_1001_0001 => "", 0b0000_1000_1001 => "m", 0b0000_0100_1001 => "dim", 0b0001_0001_0001 => "aug"
+            0b0000_1000_0101 => "sus2", 0b0000_1010_0001 => "sus4", 0b0100_1001_0001 => "7", 0b1000_1001_0001 => "maj7"
+            0b0100_1000_1001 => "m7", 0b0100_0100_1001 => "m7b5", 0b0010_0100_1001 => "dim7", 0b1000_1000_1001 => "m(maj7)"
+            0b0000_1001_0101 => "add9", 0b0000_1000_1101 => "m(add9)", 0b0000_1000_0001 => "5", 0b0010_1001_0001 => "6"
+            _ => "?",
+        }
+        if kind != "?" {
+            let text = names[root.to_u64()].clone()
+            text.push(kind)
+            if root != bass % 12 { text.push("/"); text.push(names[(bass % 12).to_u64()]) }
+            return text
+        }
+    }
+    ""
+}
+
+// ---- Saving -----------------------------------------------------------------------
+
+/// Writes 16-bit stereo samples, low byte first, ready for a WAV file.
+@export("sw_pcm")
+pub fn sw_pcm(l: [f32], r: [f32], gain: f32, mut out: [u8]) {
+    let n = std.num.min(std.num.min(l.len(), r.len()), out.len() / 4)
+    for i in 0..n {
+        let a = sample16(l[i] * gain)
+        let b = sample16(r[i] * gain)
+        out[i * 4] = (a % 256).to_u8()
+        out[i * 4 + 1] = (a / 256).to_u8()
+        out[i * 4 + 2] = (b % 256).to_u8()
+        out[i * 4 + 3] = (b / 256).to_u8()
+    }
+}
+
+fn sample16(x: f32) -> u32 {
+    let v = (std.f32.clamp(x, -1.0, 1.0) * 32767.0).to_i32()
+    if v < 0 { (v + 65536).to_u32() } else { v.to_u32() }
+}

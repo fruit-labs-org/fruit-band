@@ -1,0 +1,146 @@
+namespace studio
+
+fn n(at: u32, key: u32) -> Note { Note { at: at, dur: 240, key: key, vel: 100 } }
+fn one() -> Song {
+    let s = Song.new()
+    let _ = s.add_track("Piano", 0, false)
+    let _ = s.add_track("Drums", 62, false)
+    let _ = s.add_track("Voice", 0, true)
+    let _ = s.add_take(0, [n(0, 60), n(960, 64)])
+    s
+}
+
+test "a take becomes a region of whole bars" {
+    let s = one()
+    let _ = s.add_take(1, [n(2000, 3)])
+    let r = s.tracks[1].regions[0].clone()
+    assert r.at == BAR && r.len == BAR && r.notes[0].at == 80
+}
+test "a second take joins the first and keeps every note" {
+    let s = one()
+    let _ = s.add_take(0, [n(480, 67), n(1900, 70)])
+    assert s.tracks[0].regions.len() == 1
+    assert s.tracks[0].regions[0].notes.len() == 4
+    assert s.tracks[0].regions[0].len == BAR * 2
+}
+test "the engine gets repeats, and notes cut at the end of their region" {
+    let s = one()
+    let id = s.tracks[0].regions[0].id
+    s.repeat(id, BAR * 3)
+    let f = s.flat_notes()
+    assert f.len() == 6 * 4 && f[8] == BAR && f[2] == 60 + 256
+    s.trim_end(id, 100)
+    let g = s.flat_notes()
+    assert g.len() == 4 && g[1] == 100
+}
+test "splitting changes nothing that is heard" {
+    let s = one()
+    let before = s.flat_notes()
+    assert s.split(s.tracks[0].regions[0].id, 960)
+    assert s.tracks[0].regions.len() == 2
+    let after = s.flat_notes()
+    assert before.len() == after.len()
+    let total: u32 = 0
+    for i in 0..after.len() { total += after[i] }
+    for i in 0..before.len() { total -= before[i] }
+    assert total == 0
+}
+test "trimming the start keeps the notes in place" {
+    let s = one()
+    s.trim_start(s.tracks[0].regions[0].id, 480)
+    let f = s.flat_notes()
+    assert f.len() == 4 && f[0] == 960
+    s.trim_start(s.tracks[0].regions[0].id, 0)
+    assert s.flat_notes().len() == 8
+}
+test "a moved region makes room for itself" {
+    let s = one()
+    let a = s.tracks[0].regions[0].id
+    let made = s.copy_regions([a], BAR * 2)
+    s.move_regions(made, 0 - (BAR + 960).to_i64(), 0)
+    assert s.tracks[0].regions.len() == 2
+    assert s.tracks[0].regions[0].end() == 960
+    s.move_regions([a], -99999, 0)
+    let .Some(p) = s.find(a) else { assert false; return }
+    assert s.tracks[p.0].regions[p.1].at == 0
+}
+test "notes cannot land on a microphone track" {
+    let s = one()
+    let a = s.tracks[0].regions[0].id
+    s.move_regions([a], 0, 2)
+    assert s.tracks[0].regions.len() == 1 && s.tracks[2].regions.len() == 0
+    s.move_regions([a], 0, 1)
+    assert s.tracks[1].regions.len() == 1
+}
+test "a recording keeps its speed when the tempo changes" {
+    let s = one()
+    s.tracks[2].regions.push(Region { id: 99, at: 0, len: 1920, loops: 1, skip: 0, name: "Voice", notes: [], first: 10, count: 115200 })
+    let before = s.flat_clips()
+    s.set_tempo(200)
+    let after = s.flat_clips()
+    assert s.tracks[2].regions[0].len == 3840
+    assert before[2] == after[2] && after[1] == 10 && after[3] == 3
+}
+test "a song survives saving, and nonsense is refused" {
+    let s = one()
+    let .Some(back) = parse_song(std.json.encode(s), 72, 0) else { assert false; return }
+    assert back.flat_notes().len() == s.flat_notes().len() && back.tracks.len() == 3 && back.name == s.name
+    assert parse_song("{\"name\":1}", 72, 0).is_none()
+    s.tracks[0].inst = 5000
+    s.tracks[2].regions.push(Region { id: 7, at: 0, len: 10, loops: 1, skip: 0, name: "", notes: [], first: 0, count: 5 })
+    let .Some(fixed) = parse_song(std.json.encode(s), 72, 0) else { assert false; return }
+    assert fixed.tracks[0].inst == 71 && fixed.tracks[2].regions.len() == 0
+}
+test "sixteen tracks fit and the seventeenth is refused" {
+    let s = Song.new()
+    for _i in 0..16 { assert s.add_track("T", 0, false).is_some() }
+    assert s.add_track("T", 0, false).is_none()
+    for t in s.tracks { assert t.id < 9 || t.id > 11 }
+}
+
+test "older takes can be brought back" {
+    let s = one()
+    let voice = Region { id: s.fresh(), at: 0, len: 1920, loops: 1, skip: 0, name: "A", notes: [], first: 0, count: 48000 }
+    s.tracks[2].regions.push(voice.clone())
+    s.shelve(2, 0, 1920)
+    s.clear_space(2, 0, 1920, 0)
+    voice.id = s.fresh(); voice.name = "B"
+    s.tracks[2].regions.push(voice.clone())
+    assert s.takes_of(voice.id).len() == 1
+    let id = s.swap_take(voice.id, 0)
+    let .Some(p) = s.find(id) else { assert false; return }
+    assert s.tracks[p.0].regions[p.1].name == "A" && s.tracks[2].takes.len() == 1 && s.tracks[2].takes[0].name == "B" && s.tracks[2].regions.len() == 1
+}
+test "a volume line keeps its points in order" {
+    let s = one()
+    let _ = s.tracks[0].dot(960, 0.0)
+    let _ = s.tracks[0].dot(0, 1.0)
+    let _ = s.tracks[0].dot(960, 0.5)
+    assert s.tracks[0].line.len() == 2 && s.tracks[0].line_at(480) == 0.75 && s.tracks[0].line_at(5000) == 0.5
+}
+test "every template and pattern makes a sound song" {
+    for i in 0..TEMPLATES.len() {
+        let s = template(i)
+        assert s.tracks.len() > 0
+        let .Some(back) = parse_song(std.json.encode(s), 72, 0) else { assert false; return }
+        assert back.flat_notes().len() == s.flat_notes().len()
+        for t in s.tracks { for r in t.regions { for x in r.notes { assert x.key < 128 && x.vel > 0 && x.vel < 128 && x.dur > 0; if t.inst >= 62 { assert x.key < 12 } } } }
+    }
+    for i in 0..BEATS.len() { let b = beat(i); assert b.notes.len() > 0 && b.len % BAR == 0 }
+    for i in 0..CHORDS_OF.len() { for w in 0..STYLES.len() { let c = chords(i, w, 0, [0u32, 2, 4, 5, 7, 9, 11].to_vec()); assert c.notes.len() > 0 && c.len % BAR == 0 } }
+}
+test "a song goes to a MIDI file and comes back" {
+    let s = template(1)
+    let data = to_midi(s)
+    let .Some(back) = from_midi(data) else { assert false; return }
+    assert back.bpm == s.bpm
+    assert back.flat_notes().len() == s.flat_notes().len()
+    let a: u64 = 0
+    let b: u64 = 0
+    let x = s.flat_notes()
+    let y = back.flat_notes()
+    for i in 0..x.len() / 4 { a += (x[i * 4] + x[i * 4 + 1]).to_u64(); b += (y[i * 4] + y[i * 4 + 1]).to_u64() }
+    assert a == b
+    assert from_midi([1u8, 2, 3].to_vec()).is_none()
+    for cut in 1..60u64 { let _ = from_midi(data.slice(0, data.len() - cut * data.len() / 60)) }
+}

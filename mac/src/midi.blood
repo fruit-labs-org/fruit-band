@@ -1,0 +1,148 @@
+/// Songs as standard MIDI files, for every other music program.
+namespace studio
+
+/// Drum pads and the General MIDI drums they stand for.
+const DRUM_KEYS: [u32; 12] = [36, 38, 42, 46, 45, 47, 50, 49, 51, 37, 39, 44]
+/// Which General MIDI sound is closest to each of our 72.
+const PROGRAMS: [u32; 72] = [0, 0, 4, 6, 8, 19, 16, 20, 21, 24, 27, 30, 33, 24, 46, 104, 104, 105, 24, 107, 24, 46, 40, 42, 43, 48, 40, 40, 73, 73, 77, 75, 79, 78, 71, 68, 66, 111, 111, 109, 22, 56, 57, 60, 58, 109, 12, 13, 11, 9, 14, 10, 108, 114, 114, 11, 14, 15, 52, 81, 89, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+fn var_len(mut b: std.bytes.Bytes, v: u32) {
+    let shift: u32 = 21
+    let begun = false
+    for _i in 0..4 {
+        let x = (v >> shift) & 127
+        if x > 0 || begun || shift == 0 { begun = true; b.push_byte((x + if shift > 0 { 128 } else { 0 }).to_u8()) }
+        if shift > 0 { shift -= 7 }
+    }
+}
+fn chunk(mut out: std.bytes.Bytes, body: std.bytes.Bytes) { out.push_str("MTrk"); out.push_u32_be(body.len().to_u32()); out.push_bytes(body.view_of()) }
+
+pub fn to_midi(s: Song) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("MThd"); out.push_u32_be(6); out.push_u16_be(1)
+    let some: u32 = 0
+    for t in s.tracks { if !t.mic { some += 1 } }
+    out.push_u16_be((some + 1).to_u16()); out.push_u16_be(480)
+    let head = std.bytes.Bytes.new()
+    var_len(mut head, 0); head.push_byte(255); head.push_byte(3); var_len(mut head, s.name.len().to_u32()); head.push_str(s.name)
+    let us = 60_000_000 / s.bpm
+    var_len(mut head, 0); head.push_byte(255); head.push_byte(81); head.push_byte(3); head.push_byte((us >> 16).to_u8()); head.push_byte(((us >> 8) & 255).to_u8()); head.push_byte((us & 255).to_u8())
+    var_len(mut head, 0); head.push_byte(255); head.push_byte(88); head.push_byte(4); head.push_byte(4); head.push_byte(2); head.push_byte(24); head.push_byte(8)
+    var_len(mut head, 0); head.push_byte(255); head.push_byte(47); head.push_byte(0)
+    chunk(mut out, head)
+    let flat = s.flat_notes()
+    let channel: u32 = 0
+    for t in s.tracks {
+        if t.mic { continue }
+        let kit = t.inst >= 62
+        let ch: u32 = if kit { 9 } else { channel }
+        if !kit { channel = (channel + 1) % 16; if channel == 9 { channel = 10 } }
+        let b = std.bytes.Bytes.new()
+        var_len(mut b, 0); b.push_byte(255); b.push_byte(3); var_len(mut b, t.name.len().to_u32()); b.push_str(t.name)
+        if !kit { var_len(mut b, 0); b.push_byte((192 + ch).to_u8()); b.push_byte(PROGRAMS[t.inst.to_u64()].to_u8()) }
+        // Every note becomes two events; ends come before beginnings at the same moment.
+        let ev: Vec<u64> = []
+        for i in 0..flat.len() / 4 {
+            if flat[i * 4 + 2] / 256 != t.id { continue }
+            let key = if kit { DRUM_KEYS[(flat[i * 4 + 2] % 12).to_u64()] } else { flat[i * 4 + 2] % 256 }
+            ev.push((flat[i * 4] * 2 + 1).to_u64() * 65536 + (key * 256 + flat[i * 4 + 3]).to_u64())
+            ev.push(((flat[i * 4] + std.num.max(flat[i * 4 + 1], 1)) * 2).to_u64() * 65536 + (key * 256).to_u64())
+        }
+        ev.sort()
+        let now: u32 = 0
+        for e in ev {
+            let at = (e / 131072).to_u32()
+            var_len(mut b, at - now)
+            now = at
+            let vel = (e % 256).to_u32()
+            b.push_byte((if vel > 0 { 144 + ch } else { 128 + ch }).to_u8()); b.push_byte((e / 256 % 256).to_u8()); b.push_byte(vel.to_u8())
+        }
+        var_len(mut b, 0); b.push_byte(255); b.push_byte(47); b.push_byte(0)
+        chunk(mut out, b)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+struct Cursor { at: u64, bad: bool }
+fn byte(d: [u8], mut c: Cursor) -> u32 { if c.at >= d.len() { c.bad = true; return 0 }; c.at += 1; d[c.at - 1].to_u32() }
+fn number(d: [u8], mut c: Cursor, n: u32) -> u32 { let v: u32 = 0; for _i in 0u32..n { v = (v & 0xFFFFFF) * 256 + byte(d, mut c) }; v }
+fn long(d: [u8], mut c: Cursor) -> u32 { let v: u32 = 0; for _i in 0..4 { let b = byte(d, mut c); v = v * 128 + b % 128; if b < 128 { break } }; v }
+
+/// Reads a MIDI file. Damaged or strange files give nothing rather than a broken song.
+pub fn from_midi(d: [u8]) -> Option<Song> {
+    let c = Cursor { at: 0, bad: false }
+    if number(d, mut c, 4) != 0x4D546864 { return .None }
+    let head = number(d, mut c, 4).to_u64()
+    let _ = number(d, mut c, 2)
+    let count = number(d, mut c, 2)
+    let div = number(d, mut c, 2)
+    if c.bad || div == 0 || div >= 32768 { return .None }
+    c.at = 8 + head
+    let s = Song.new()
+    s.name = "MIDI song"; s.metro = false
+    let set_tempo = false
+    for _t in 0u32..count {
+        if c.at + 8 > d.len() { break }
+        let tag = number(d, mut c, 4)
+        let size = number(d, mut c, 4).to_u64()
+        let end = std.num.min(c.at + size, d.len())
+        if tag != 0x4D54726B { c.at = end; continue }
+        // One of our tracks for each channel that plays.
+        let lists: Vec<Vec<Note>> = []
+        for _i in 0..16 { let none: Vec<Note> = []; lists.push(move none) }
+        let programs: Vec<u32> = Vec.filled<u32>(16, 0)
+        let open: Vec<Note> = []
+        let name = ""
+        let now: u64 = 0
+        let status: u32 = 0
+        while c.at < end && !c.bad {
+            now += long(d, mut c).to_u64()
+            let b = byte(d, mut c)
+            if b >= 128 { status = b } else { c.at -= 1 }
+            if status == 255 {
+                let kind = byte(d, mut c)
+                let n = long(d, mut c).to_u64()
+                if c.at + n > d.len() { c.bad = true; break }
+                if kind == 3 { name = std.text.from_utf8_slice(d[c.at..c.at + n]) ?? "" }
+                if kind == 81 && n == 3 && !set_tempo { let us = d[c.at].to_u32() * 65536 + d[c.at + 1].to_u32() * 256 + d[c.at + 2].to_u32(); if us > 0 { s.bpm = std.num.clamp((60_000_000 + us / 2) / us, 30, 240); set_tempo = true } }
+                c.at += n
+                status = 0
+                if kind == 47 { break }
+                continue
+            }
+            if status == 240 || status == 247 { c.at += long(d, mut c).to_u64(); status = 0; continue }
+            if status < 128 { c.bad = true; break }
+            let k = status / 16
+            let ch = status % 16
+            let x = byte(d, mut c) % 128
+            let y = if k == 12 || k == 13 { 0 } else { byte(d, mut c) % 128 }
+            let at = std.num.min(now * 480 / div.to_u64(), 1_900_000).to_u32()
+            if k == 12 { programs[ch.to_u64()] = x }
+            if k == 9 && y > 0 { open.push(Note { at: at, dur: ch, key: x, vel: y }) }
+            else if k == 8 || k == 9 {
+                for i in 0..open.len() {
+                    if open[i].key == x && open[i].dur == ch {
+                        lists[ch.to_u64()].push(Note { at: open[i].at, dur: std.num.max(at - open[i].at, 1), key: x, vel: open[i].vel })
+                        open = [open[j] for j in 0..open.len() if j != i]
+                        break
+                    }
+                }
+            }
+        }
+        c.at = end
+        if c.bad && end < d.len() { c.bad = false }
+        for ch in 0..16u64 {
+            if lists[ch].len() == 0 || s.tracks.len() >= MAX_TRACKS { continue }
+            let kit = ch == 9
+            let inst: u32 = if kit { 62 } else { 0 }
+            if !kit { for i in 0..62u64 { if PROGRAMS[i] == programs[ch] { inst = i.to_u32(); break } } }
+            let notes = lists[ch].clone()
+            if kit { for i in 0..notes.len() { let pad: u32 = match notes[i].key { 35 => 0, 40 => 1, 41 => 4, 43 => 4, 48 => 6, 57 => 7, 55 => 7, 59 => 8, 53 => 8, _ => 2 }; for q in 0..12u64 { if DRUM_KEYS[q] == notes[i].key { pad = q.to_u32() } }; notes[i].key = pad } }
+            let made = s.add_track(if name.len() > 0 { name } else if kit { "Drums" } else { "Track" }, inst, false)
+            if made is .Some(t) { let _ = s.add_take(t, notes) }
+        }
+    }
+    if s.tracks.len() == 0 { return .None }
+    s.fit()
+    .Some(move s)
+}

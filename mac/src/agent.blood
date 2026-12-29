@@ -1,0 +1,417 @@
+/// What an AI agent can do with the open song: read it as text, and change it with short commands, one a line.
+/// The same words describe a song and change it, so an agent can copy what it reads.
+namespace studio
+
+pub struct Told { text: str, bad: bool }
+fn good(s: str) -> Told { Told { text: s.clone(), bad: false } }
+fn wrong(s: str) -> Told { Told { text: s.clone(), bad: true } }
+
+/// Words of a line; "quoted words" stay together.
+pub fn words_of(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = std.bytes.Bytes.new()
+    let quoted = false
+    let any = false
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if c == 34 { quoted = !quoted; any = true; continue }
+        if (c == 32 || c == 9) && !quoted { if any { out.push(now.to_str() ?? ""); now.clear(); any = false }; continue }
+        now.push_byte(c)
+        any = true
+    }
+    if any { out.push(now.to_str() ?? "") }
+    out
+}
+fn whole(s: str) -> Option<i64> { try { .Some(std.num.parse_i64(s)?) } catch { _ => .None } }
+fn real(s: str) -> Option<f64> { try { .Some(std.num.parse_f64(s)?) } catch { _ => .None } }
+fn rest_of(w: [str], from: u64) -> str { let s = ""; for i in from..w.len() { if i > from { s.push(" ") }; s.push(w[i]) }; s }
+
+/// "C4", "F#3", "Bb5", a MIDI number, or a swara such as Sa, Ri2, Ga, with the song's root as Sa. Octave 4 when none is given.
+pub fn pitch_of(s: str, root: u32) -> Option<u32> {
+    if s.len() == 0 { return .None }
+    if whole(s) is .Some(n) { if n >= 0 && n < 128 { return .Some(n.to_u32()) }; return .None }
+    let low = lower(s)
+    let swaras: [str; 7] = ["sa", "re", "ga", "ma", "pa", "da", "ni"]
+    let steps: [i64; 7] = [0, 2, 4, 5, 7, 9, 11]
+    if s.len() >= 2 {
+        let head = low[0..2].clone()
+        for i in 0..7u64 {
+            let hit = head == swaras[i] || (i == 1 && head == "ri") || (i == 5 && head == "dh")
+            if !hit { continue }
+            let n = 60 + root.to_i64() + steps[i]
+            for k in 2..low.len() { let c = low.byte(k); if c == 39 { n += 12 } else if c == 44 { n -= 12 } else if c == 35 { n += 1 } else if c == 98 { n -= 1 } else if c != 97 && c != 104 { return .None } }
+            if n < 0 || n > 127 { return .None }
+            return .Some(n.to_u32())
+        }
+    }
+    let at = low.byte(0)
+    if at < 97 || at > 103 { return .None }
+    let base: [i64; 7] = [9, 11, 0, 2, 4, 5, 7]
+    let n = base[(at - 97).to_u64()]
+    let i: u64 = 1
+    while i < low.len() && (low.byte(i) == 35 || low.byte(i) == 98) { n += if low.byte(i) == 35 { 1 } else { -1 }; i += 1 }
+    let octave: i64 = 4
+    if i < low.len() { let .Some(o) = whole(low[i..low.len()]) else { return .None }; octave = o }
+    n += (octave + 1) * 12
+    if n < 0 || n > 127 { return .None }
+    .Some(n.to_u32())
+}
+
+/// Reads "C4:1 D4:0.5 [C4 E4 G4]:2 -:1 E4@6:2v90". Beats after the colon, "-" is a rest, "@" sets the beat it starts on, "v" the loudness.
+/// Fails with the piece it could not read.
+pub fn notes_from(text: str, root: u32, pads: bool) -> Result<Vec<Note>, str> {
+    let out: Vec<Note> = []
+    let at: f64 = 0.0
+    let held: Vec<u32> = []
+    let open = false
+    for raw in text.replace("[", " [ ").replace("]", " ]").replace(",", " ").replace("|", " ").split(" ") {
+        let p = raw.trim().clone()
+        if p.len() == 0 { continue }
+        if p == "[" { if open { return .Err("[") }; open = true; held.clear(); continue }
+        let name = p.clone()
+        let long: f64 = 1.0
+        let vel: u32 = 92
+        // The parts after the name, last first.
+        for mark in ["v", ":", "@"] {
+            let k: u64 = 0
+            let seen = false
+            for i in 1..name.len() { if name.byte(i) == mark.byte(0) { k = i; seen = true } }
+            if !seen || (mark == "v" && !p.contains(":")) { continue }
+            let .Some(v) = real(name[k + 1..name.len()]) else { return .Err(p) }
+            if mark == "v" { vel = std.f64.clamp(v, 1.0, 127.0).to_u32() } else if mark == ":" { if v <= 0.0 || v > 400.0 { return .Err(p) }; long = v } else { if v < 0.0 || v > 4000.0 { return .Err(p) }; at = v }
+            name = name[0..k].clone()
+        }
+        let one = Note { at: (at * 480.0 + 0.5).to_u32(), dur: std.num.max((long * 480.0 + 0.5).to_u32(), 10), key: 0, vel: vel }
+        if name.starts_with("]") {
+            if !open { return .Err(p) }
+            open = false
+            for h in held { out.push(Note { key: h, ..one }) }
+            at += long
+            continue
+        }
+        if name == "-" || name == "_" || name == "r" { at += long; continue }
+        let .Some(key) = (if pads { pad_of(name) } else { pitch_of(name, root) }) else { return .Err(p) }
+        if open { held.push(key) } else { out.push(Note { key: key, ..one }); at += long }
+    }
+    if open { return .Err("[ without ]") }
+    if out.len() > 4000 { return .Err("more than 4000 notes") }
+    .Ok(move out)
+}
+const PAD_WORDS: [str; 12] = ["kick", "snare", "hat", "openhat", "lowtom", "midtom", "hightom", "crash", "ride", "rim", "clap", "pedalhat"]
+fn pad_of(s: str) -> Option<u32> {
+    let l = lower(s)
+    for i in 0..12u64 { if PAD_WORDS[i] == l { return .Some(i.to_u32()) } }
+    if whole(s) is .Some(n) { if n >= 0 && n < 12 { return .Some(n.to_u32()) } }
+    .None
+}
+
+/// Beats without a tail of zeros.
+fn short(ticks: u32) -> str {
+    let c = (ticks * 1000 + 240) / 480
+    if c % 1000 == 0 { return "${c / 1000}" }
+    let f = "${1000 + c % 1000}"
+    let k = f.len()
+    while k > 1 && f.byte(k - 1) == 48 { k -= 1 }
+    "${c / 1000}.${f[1..k]}"
+}
+
+pub fn App.song_text(a: App, only: u32) -> str {
+    let s = a.song.clone()
+    let t = "name ${s.name}\ntempo ${s.bpm}\nkey ${pitch_name(s.root)} ${a.book.scales[s.scale.to_u64()].name}\nbars ${s.bars}\nswing ${(s.swing * 100.0).to_u32()}\nloudness ${s.push}\n4 beats a bar. The playhead is in bar ${(a.pos / BAR.to_f64()).to_u32() + 1}.\n"
+    let left: u32 = 1500
+    for i in 0..s.tracks.len() {
+        if only > 0 && i.to_u32() + 1 != only { continue }
+        let x = s.tracks[i].clone()
+        let what = if x.mic { "microphone" } else { "${x.inst} ${a.book.instruments[x.inst.to_u64()].name}" }
+        t.push("\ntrack ${i + 1}: ${x.name}, instrument $what, volume ${(x.vol * 100.0 + 0.5).to_u32()}, pan ${(x.pan * 100.0).to_i64()}, reverb ${(x.room * 100.0 + 0.5).to_u32()}${if x.muted { ", muted" } else { "" }}${if x.solo { ", solo" } else { "" }}\n")
+        let list = x.regions.clone()
+        list.sort_by { p, q => p.at.cmp(q.at) }
+        for r in list {
+            t.push("  region \"${r.name}\" at bar ${r.at / BAR + 1}${if r.at % BAR > 0 { " beat ${short(r.at % BAR + 480)}" } else { "" }}, ${short(r.len)} beats, played ${r.loops} times")
+            if r.sound() { t.push(", a recording\n"); continue }
+            let kit = a.kit(x.inst)
+            t.push(": ")
+            for n in r.notes {
+                if n.at < r.skip || n.at >= r.skip + r.len { continue }
+                if left == 0 { t.push("…more; read one track at a time"); break }
+                left -= 1
+                t.push("${if kit { PAD_WORDS[(n.key % 12).to_u64()].clone() } else { note_name(n.key) }}@${short(n.at - r.skip)}:${short(n.dur)}v${n.vel} ")
+            }
+            t.push("\n")
+        }
+    }
+    t
+}
+
+/// Finds an instrument by number or name. The best match is the shortest name that contains every word.
+pub fn App.instrument_called(a: App, s: str) -> Option<u32> {
+    if whole(s) is .Some(n) { if n >= 0 && n.to_u64() < a.book.instruments.len() { return .Some(n.to_u32()) }; return .None }
+    let best: Option<u32> = .None
+    let size: u64 = 9999
+    for i in 0..a.book.instruments.len() {
+        let name = lower(a.book.instruments[i].name)
+        let all = true
+        for w in lower(s).split(" ") { if !name.contains(w) { all = false } }
+        if all && name.len() < size { best = .Some(i.to_u32()); size = name.len() }
+    }
+    best
+}
+pub fn App.instruments_text(a: App, find: str) -> str {
+    let t = ""
+    for i in 0..a.book.instruments.len() {
+        let x = a.book.instruments[i].clone()
+        if x.family == "Sound effects" { continue }
+        if !matches(find, "${x.name} ${x.from} ${x.family} ${x.about}") { continue }
+        t.push("$i ${x.name} (${x.family}, ${x.from}): ")
+        if a.kit(i.to_u32()) { let p = a.pad_names(i.to_u32()); t.push("pads"); for k in 0..std.num.min(p.len(), 12) { t.push(" $k=${p[k].trim()}") }; t.push("\n") } else { t.push("best from ${note_name(x.low)} to ${note_name(x.high)}. ${x.about}\n") }
+    }
+    if t.len() == 0 { "No instrument matches. Leave the search empty to list all." } else { t }
+}
+
+pub const GRAMMAR: str = "One command a line. Tracks are numbered from 1, bars from 1, 4 beats a bar.\nname My song | tempo 96 | key D minor | swing 20 | loudness 4 | bars 32\nadd \"Grand Piano\" as Chords   (an instrument name or number, or: microphone)\nset 2 volume 80 pan -20 reverb 60 look Singing mute off solo off instrument Cello name Low line\nnotes 1 5 : C4:1 E4:0.5 [C4 E4 G4]:2 -:1 A4@6:2v110   (track, bar; beats after the colon, [chord], - rest, @beat, v loudness 1-127; swaras Sa Re Ga work too)\nnotes 3 1 : kick@0:0.25 snare@1:0.25 hat@0.5:0.25   (drum tracks use pad names or 0-11)\nbeat 3 1 8 Boom bap   (track, bar, bars to fill, a ready drum pattern)\nchords 1 1 8 : 1 5 6 4 : Broken, up   (track, bar, bars to fill, scale steps one a bar, style)\nrepeat 1 5 4   (play the region that starts in bar 5 four times)\nclear 1 5 4   (empty 4 bars from bar 5; without bars, the whole track)\nline 2 1:0 5:100 9:100 13:0   (volume line, bar:percent of the fader; no points removes it)\ndrop 4   (delete a track)"
+
+fn percent_of(s: str) -> Option<f64> { let .Some(v) = real(s) else { return .None }; .Some(std.f64.clamp(v / 100.0, -1.0, 1.5)) }
+
+/// Runs the commands as one step that can be undone. If a line is wrong nothing changes at all.
+pub fn App.obey(mut a: App, text: str) -> Told {
+    if a.recording { return wrong("A recording is running. Try again when it has stopped.") }
+    let old = a.song.clone()
+    let n: u64 = 0
+    let done: u64 = 0
+    for line in text.split("\n") {
+        n += 1
+        let l = line.trim().clone()
+        if l.len() == 0 || l.starts_with("//") { continue }
+        let r = a.one_command(l)
+        if r.bad { a.song = move old; return wrong("Line $n was not understood, so nothing was changed: ${r.text}\n$l") }
+        done += 1
+    }
+    if done == 0 { return wrong("There were no commands.\n$GRAMMAR") }
+    a.song.fit()
+    let new = std.mem.replace(mut a.song, move old)
+    a.keep()
+    a.song = move new
+    a.picked.clear(); a.marks.clear()
+    if a.song.find(a.edit).is_none() { a.edit = 0 }
+    a.changed()
+    good("$done ${if done == 1 { "command" } else { "commands" }} done. The song has ${a.song.tracks.len()} tracks and ends in bar ${bars_of(a.song.end())}.")
+}
+fn App.track_no(a: App, w: [str]) -> Result<u64, str> {
+    if w.len() < 2 { return .Err("the track number is missing") }
+    let .Some(v) = whole(w[1]) else { return .Err("“${w[1]}” is not a track number") }
+    if v < 1 || v > a.song.tracks.len().to_i64() { return .Err("there is no track $v; the song has ${a.song.tracks.len()}") }
+    .Ok((v - 1).to_u64())
+}
+fn bar_no(w: [str], i: u64) -> Result<u32, str> {
+    if w.len() <= i { return .Err("the bar is missing") }
+    let .Some(v) = real(w[i]) else { return .Err("“${w[i]}” is not a bar") }
+    if v < 1.0 || v >= 999.0 { return .Err("bars go from 1 to 998") }
+    .Ok(((v - 1.0) * 4.0 + 0.001).to_u32() * BEAT)
+}
+fn App.place(mut a: App, t: u64, at: u32, bars: u32, move p: Part) {
+    let id = a.song.fresh()
+    let loops = std.num.clamp(bars * BAR / p.len, 1, 998)
+    a.song.clear_space(t, at, at + p.len * loops, 0)
+    a.song.tracks[t].regions.push(Region { id: id, at: at, len: p.len, loops: loops, skip: 0, name: p.name.clone(), notes: move p.notes, first: 0, count: 0 })
+}
+fn App.one_command(mut a: App, l: str) -> Told {
+    let parts = l.split(":")
+    let w = words_of(l)
+    if w.len() == 0 { return wrong("empty") }
+    let verb = lower(w[0])
+    let more = rest_of(w, 1)
+    let v: Option<f64> = if w.len() > 1 { real(w[1]) } else { Option.None }
+    match verb {
+        "name" => { if more.len() == 0 { return wrong("the name is missing") }; a.song.name = move more; return good("") }
+        "tempo" => { let .Some(x) = v else { return wrong("tempo needs a number") }; if x < 30.0 || x > 240.0 { return wrong("the tempo goes from 30 to 240") }; a.song.set_tempo(x.to_u32()); return good("") }
+        "swing" => { let .Some(x) = v else { return wrong("swing needs a number from 0 to 60") }; a.song.swing = std.f64.clamp(x / 100.0, 0.0, 0.6); return good("") }
+        "loudness" => { let .Some(x) = v else { return wrong("loudness needs decibels from 0 to 15") }; a.song.push = std.f64.clamp(x, 0.0, 15.0); return good("") }
+        "bars" => { let .Some(x) = v else { return wrong("bars needs a number") }; a.song.bars = std.f64.clamp(x, 4.0, 999.0).to_u32(); return good("") }
+        "key" => {
+            if w.len() < 2 { return wrong("the key is missing, such as: key D minor") }
+            let .Some(k) = pitch_of(w[1], 0) else { return wrong("“${w[1]}” is not a note") }
+            a.song.root = k % 12
+            if w.len() > 2 {
+                let q = lower(rest_of(w, 2))
+                let found = false
+                for i in 0..a.book.scales.len() { if !found && lower(a.book.scales[i].name).contains(q) { a.song.scale = i.to_u32(); found = true } }
+                if !found { let s = "unknown scale. The scales are"; for x in a.book.scales { s.push("; ${x.name}") }; return wrong(s) }
+            }
+            return good("")
+        }
+        "add" => {
+            let cut = w.len()
+            for i in 1..w.len() { if lower(w[i]) == "as" { cut = i; break } }
+            let what = rest_of(w[0..cut], 1)
+            let mic = lower(what).starts_with("mic")
+            let inst: u32 = 0
+            if !mic { let .Some(i) = a.instrument_called(what) else { return wrong("no instrument is called “$what”; ask for the list of instruments") }; inst = i }
+            let name = if cut + 1 < w.len() { rest_of(w, cut + 1) } else if mic { "Microphone" } else { a.book.instruments[inst.to_u64()].name.clone() }
+            if a.song.add_track(name, inst, mic).is_none() { return wrong("a song has at most 16 tracks") }
+            return good("")
+        }
+        _ => ()
+    }
+    let known: [str; 8] = ["set", "notes", "beat", "chords", "repeat", "clear", "line", "drop"]
+    let is_known = false
+    for k in known { if k == verb { is_known = true } }
+    if !is_known { return wrong("“$verb” is not a command.\n$GRAMMAR") }
+    let t: u64 = 0
+    match a.track_no(w) { .Ok(x) => { t = x }, .Err(e) => return wrong(e) }
+    match verb {
+        "drop" => { let all = std.mem.take(mut a.song.tracks); let k: u64 = 0; for x in move all { if k != t { a.song.tracks.push(move x) }; k += 1 }; return good("") }
+        "set" => {
+            let i: u64 = 2
+            while i < w.len() {
+                let k = lower(w[i])
+                if i + 1 >= w.len() { return wrong("“$k” needs a value") }
+                let x = w[i + 1].clone()
+                i += 2
+                match k {
+                    "volume" => { let .Some(p) = percent_of(x) else { return wrong("volume is 0 to 100") }; a.song.tracks[t].vol = std.f64.clamp(p, 0.0, 1.0) }
+                    "pan" => { let .Some(p) = percent_of(x) else { return wrong("pan is -100 to 100") }; a.song.tracks[t].pan = std.f64.clamp(p, -1.0, 1.0) }
+                    "reverb" => { let .Some(p) = percent_of(x) else { return wrong("reverb is 0 to 100") }; a.song.tracks[t].room = std.f64.clamp(p, 0.0, 1.0) }
+                    "mute" => a.song.tracks[t].muted = lower(x) == "on"
+                    "solo" => a.song.tracks[t].solo = lower(x) == "on"
+                    "name" => { a.song.tracks[t].name = rest_of(w, i - 1); i = w.len() }
+                    "instrument" => {
+                        if a.song.tracks[t].mic { return wrong("track ${t + 1} is a microphone track") }
+                        // The longest run of words that names an instrument.
+                        let end = w.len()
+                        let got: Option<u32> = .None
+                        while end >= i && got.is_none() { let q = ""; for j in i - 1..end { if j > i - 1 { q.push(" ") }; q.push(w[j]) }; got = a.instrument_called(q); if got.is_none() { end -= 1 } }
+                        let .Some(n) = got else { return wrong("no instrument is called “$x”") }
+                        a.song.tracks[t].inst = n
+                        i = end
+                    }
+                    "look" => {
+                        let got = false
+                        for j in 0..LOOKS.len() {
+                            let need = LOOKS[j].name.split(" ").len()
+                            let q = ""
+                            for m in 0..need { if i - 1 + m < w.len() { if m > 0 { q.push(" ") }; q.push(w[i - 1 + m]) } }
+                            if !got && lower(q) == lower(LOOKS[j].name) { a.song.tracks[t].wear(j); got = true; i += need - 1 }
+                        }
+                        if !got { let s = "the looks are"; for z in LOOKS { s.push(", ${z.name}") }; return wrong(s) }
+                    }
+                    _ => return wrong("“$k” cannot be set; use volume, pan, reverb, look, mute, solo, instrument or name")
+                }
+            }
+            return good("")
+        }
+        "line" => {
+            let list: Vec<Dot> = []
+            a.song.tracks[t].line = move list
+            for i in 2..w.len() {
+                let two = w[i].split(":")
+                if two.len() != 2 { return wrong("points look like 5:80, the bar and the percent") }
+                let b = real(two[0]) ?? 0.0
+                let .Some(p) = percent_of(two[1]) else { return wrong("“${w[i]}” has no percent") }
+                if b < 1.0 || b > 998.0 { return wrong("bars go from 1") }
+                let _ = a.song.tracks[t].dot(((b - 1.0) * BAR.to_f64()).to_u32(), p)
+            }
+            return good("")
+        }
+        "clear" => {
+            if w.len() < 3 { a.song.tracks[t].regions.clear(); return good("") }
+            match bar_no(w, 2) { .Err(e) => return wrong(e), .Ok(at) => { let long = if w.len() > 3 { std.num.clamp(whole(w[3]) ?? 1, 1, 998).to_u32() } else { 1 }; a.song.clear_space(t, at, at + long * BAR, 0) } }
+            return good("")
+        }
+        _ => ()
+    }
+    if a.song.tracks[t].mic { return wrong("track ${t + 1} is a microphone track and holds no notes") }
+    let at: u32 = 0
+    match bar_no(w, 2) { .Ok(x) => { at = x }, .Err(e) => return wrong(e) }
+    if verb == "repeat" {
+        let times = if w.len() > 3 { std.num.clamp(whole(w[3]) ?? 2, 1, 400).to_u32() } else { 2 }
+        for r in a.song.tracks[t].regions.clone() { if r.at == at { a.song.repeat(r.id, r.at + r.len * times); return good("") } }
+        return wrong("no region starts there")
+    }
+    let kit = a.kit(a.song.tracks[t].inst)
+    if verb == "notes" {
+        if parts.len() < 2 { return wrong("notes look like: notes 1 5 : C4:1 E4:1") }
+        let from: u64 = 0
+        while l.byte(from) != 58 { from += 1 }
+        match notes_from(l[from + 1..l.len()], a.song.root, kit) {
+            .Err(e) => return wrong("could not read the note “$e”")
+            .Ok(list) => {
+                if list.len() == 0 { return wrong("there are no notes") }
+                let end: u32 = 0
+                for x in list { end = std.num.max(end, x.at + x.dur) }
+                a.place(t, at, 0, Part { name: a.song.tracks[t].name.clone(), len: std.num.max(bars_of(end), 1) * BAR, notes: list.clone() })
+            }
+        }
+        return good("")
+    }
+    let bars = if w.len() > 3 { std.num.clamp(whole(w[3]) ?? 4, 1, 400).to_u32() } else { 4 }
+    if verb == "beat" {
+        if !kit { return wrong("track ${t + 1} is not a drum track") }
+        let q = lower(rest_of(w, 4))
+        for i in 0..BEATS.len() { if lower(BEATS[i].name) == q { let p = beat(i); a.swung(mut p); a.place(t, at, bars, move p); return good("") } }
+        let s = "the patterns are"
+        for b in BEATS { s.push(", ${b.name}") }
+        return wrong(s)
+    }
+    // chords
+    if kit { return wrong("track ${t + 1} is a drum track") }
+    if parts.len() < 2 { return wrong("chords look like: chords 1 1 8 : 1 5 6 4 : Broken, up") }
+    for d in parts[1].trim().split(" ") { let x = whole(d.trim()) ?? 0; if x < 1 || x > 7 { return wrong("chords are steps of the scale from 1 to 7") } }
+    let style: u64 = 0
+    if parts.len() > 2 {
+        let q = lower(parts[2].trim())
+        let found = false
+        for i in 0..STYLES.len() { if lower(STYLES[i]) == q { style = i; found = true } }
+        if !found { let s = "the styles are"; for x in STYLES { s.push("; $x") }; return wrong(s) }
+    }
+    let p = chords_from(parts[1].trim(), STYLES[style], style, a.song.root, a.book.scales[a.song.scale.to_u64()].steps)
+    a.place(t, at, bars, move p)
+    good("")
+}
+/// A pattern takes on the song's swing.
+pub fn App.swung(a: App, mut p: Part) {
+    if a.song.swing <= 0.0 { return }
+    for i in 0..p.notes.len() { if p.notes[i].at % 240 == 120 { p.notes[i].at += (120.0 * a.song.swing).to_u32() } }
+}
+
+/// One request from an agent: the tool's name, a line break, and its arguments as JSON.
+@derive(std.Json)
+struct Asked { commands: str = "", find: str = "", action: str = "", format: str = "wav", track: u32 = 0, bar: u32 = 0 }
+pub fn App.serve(mut a: App, text: str) -> Told needs { Sh } {
+    let k: u64 = 0
+    while k < text.len() && text.byte(k) != 10 { k += 1 }
+    let tool = text[0..k].clone()
+    let body = if k + 1 < text.len() { text[k + 1..text.len()].clone() } else { "{}" }
+    let q = try { std.json.decode<Asked>(body)? } catch { e => return wrong("The arguments could not be read: ${e.format()}") }
+    if a.export.len() > 0 && (tool == "song_edit" || tool == "song_undo" || tool == "song_play") { return wrong("A sound file is being written. Try again in a few seconds.") }
+    match tool {
+        "song_read" => good(a.song_text(q.track))
+        "instruments" => good(a.instruments_text(q.find))
+        "song_edit" => { let r = a.obey(q.commands); if !r.bad { a.tell("An agent changed the song. Command Z takes it back.") }; r }
+        "song_undo" => { if a.undo.len() == 0 { return wrong("There is nothing to undo.") }; a.command(10); good("Undone.") }
+        "song_play" => {
+            if q.action == "stop" { if a.playing { a.stop() }; return good("Stopped.") }
+            if a.recording { return wrong("A recording is running.") }
+            if a.playing { a.stop() }
+            if q.bar > 0 { a.seek(((q.bar - 1) * BAR).to_f64()) }
+            a.play()
+            good("Playing from bar ${(a.pos / BAR.to_f64()).to_u32() + 1}.")
+        }
+        "song_export" => {
+            if a.song.end() == 0 { return wrong("The song is empty.") }
+            if a.export.len() > 0 { return wrong("A sound file is being written already.") }
+            let kind = if q.format == "m4a" || q.format == "mid" { q.format.clone() } else { "wav" }
+            let path = "${music_folder()}/${safe_name(a.song.name)}.$kind"
+            if kind == "mid" { return if Sh.write(bytes(path), to_midi(a.song)) == 1 { good("Saved $path") } else { wrong("The file could not be written.") } }
+            a.start_export(path, 0 - 1, 0)
+            good("Writing $path. It takes a few seconds.")
+        }
+        _ => wrong("There is no tool called “$tool”.")
+    }
+}
+pub fn safe_name(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() { let c = s.byte(i); out.push_byte(if c < 32 || c == 47 || c == 58 || c == 92 || c == 42 || c == 63 || c == 34 || c == 60 || c == 62 || c == 124 { 45 } else { c }) }
+    let t = out.to_str() ?? ""
+    if t.trim().len() == 0 || t.starts_with(".") { "Song" } else { t }
+}
+fn music_folder() -> str needs { Sh } { let room: Vec<u8> = Vec.filled<u8>(1024, 0); let n = Sh.folder(mut room).to_u64(); std.text.from_utf8_slice(room.view_of()[0..n]) ?? "" }

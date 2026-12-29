@@ -1,0 +1,329 @@
+/// A small drawing toolkit: every frame the app draws all its controls again and is told which were used.
+namespace studio
+
+@derive(Copy)
+pub struct R { x: f32, y: f32, w: f32, h: f32 }
+pub fn R.has(r: R, x: f32, y: f32) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+pub fn R.in_by(r: R, dx: f32, dy: f32) -> R { R { x: r.x + dx, y: r.y + dy, w: r.w - dx * 2.0, h: r.h - dy * 2.0 } }
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> R { R { x: x, y: y, w: w, h: h } }
+
+@derive(Copy)
+pub struct Colors {
+    ground: u32, panel: u32, raised: u32, field: u32, line: u32, faint: u32
+    text: u32, soft: u32, dim: u32
+    accent: u32, on_accent: u32, record: u32, cycle: u32, good: u32, screen: u32
+    /// Accent for words and pictures, and the ground of the chosen segment.
+    ink: u32, chosen: u32
+}
+
+/// The tokens of Fruit Design (packages/tokens/tokens.css), as solid colours.
+pub fn colors(dark: bool) -> Colors {
+    if dark {
+        Colors { ground: 0x0B0B0DFF, panel: 0x1C1C1FFF, raised: 0x303034FF, field: 0x2A2A2EFF, line: 0x38383DFF, faint: 0x7878803D
+            text: 0xF5F5F7FF, soft: 0xAEAEB4FF, dim: 0x8E8E96FF
+            accent: 0x1A6BFFFF, on_accent: 0xFFFFFFFF, record: 0xFF4D5EFF, cycle: 0xFFCC33FF, good: 0x3DD068FF, screen: 0x1C1C1FFF, ink: 0x7DB2FFFF, chosen: 0x55555CFF }
+    } else {
+        Colors { ground: 0xF3F3F6FF, panel: 0xFFFFFFFF, raised: 0xEEEEF1FF, field: 0xF3F3F6FF, line: 0xE2E2E8FF, faint: 0x7676801F
+            text: 0x1C1C1FFF, soft: 0x5E5E66FF, dim: 0x6C6C74FF
+            accent: 0x0A66FFFF, on_accent: 0xFFFFFFFF, record: 0xD41F35FF, cycle: 0xF5B400FF, good: 0x22A34AFF, screen: 0xFFFFFFFF, ink: 0x0057E0FF, chosen: 0xFFFFFFFF }
+    }
+}
+
+pub fn fade(c: u32, alpha: f32) -> u32 { (c & 0xFFFFFF00) | (std.f32.clamp(alpha, 0.0, 1.0) * 255.0).to_u32() }
+/// Mixes two colours: 0 is all `a`, 1 all `b`.
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let out: u32 = 0
+    for i in 0u32..4u32 {
+        let s = 24 - i * 8
+        let x = ((a >> s) & 255).to_f32()
+        let y = ((b >> s) & 255).to_f32()
+        out = out | ((x + (y - x) * std.f32.clamp(t, 0.0, 1.0)).to_u32() << s)
+    }
+    out
+}
+
+pub const LEFT: u32 = 0
+pub const MIDDLE: u32 = 1
+pub const RIGHT: u32 = 2
+pub const PLAIN: u32 = 0
+pub const MEDIUM: u32 = 1
+pub const SEMI: u32 = 2
+pub const BOLD: u32 = 3
+/// Added to a weight: rounded figures of equal width, for clocks.
+pub const DIGITS: u32 = 4
+
+@derive(Copy)
+struct Panel { id: u32, r: R, c0: u64, c1: u64, t0: u64, t1: u64 }
+
+pub struct Ui {
+    w: f32, h: f32
+    mx: f32 = -1.0, my: f32 = -1.0
+    down: bool = false, pressed: bool = false, released: bool = false, right: bool = false
+    clicks: u32 = 0, mods: u32 = 0
+    wheel_x: f32 = 0.0, wheel_y: f32 = 0.0, pinch: f32 = 0.0
+    press_x: f32 = 0.0, press_y: f32 = 0.0
+    /// The control the mouse went down on.
+    active: u32 = 0
+    /// A press or step that came from VoiceOver.
+    poke: u32 = 0, nudge: u32 = 0, nudge_by: f32 = 0.0
+    /// While a sheet is open, everything behind it is out of reach.
+    blocked: bool = false
+    /// Where a note lies on top: what is under it does not feel the mouse.
+    cover: R = R { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    cursor: u32 = 0
+    c: Colors
+    cmds: Vec<Cmd> = [], text: Vec<u8> = [], panels: Vec<Panel> = []
+    accs: Vec<Acc> = [], says: Vec<u8> = []
+    at: R, clip: R, rounded: bool = false
+    tip: str = "", tip_x: f32 = 0.0, tip_y: f32 = 0.0
+}
+
+pub fn Ui.new(dark: bool) -> Ui { Ui { w: 1400.0, h: 860.0, c: colors(dark), at: rect(0.0, 0.0, 0.0, 0.0), clip: rect(0.0, 0.0, 0.0, 0.0) } }
+
+pub fn Ui.start(mut u: Ui) {
+    u.cmds.clear(); u.text.clear(); u.panels.clear(); u.accs.clear(); u.says.clear()
+    u.cursor = 0
+    u.tip = ""
+}
+
+/// Forgets what happened, once the frame has seen it.
+pub fn Ui.finish(mut u: Ui) {
+    if u.released { u.active = 0 }
+    u.pressed = false; u.released = false; u.right = false
+    u.wheel_x = 0.0; u.wheel_y = 0.0; u.pinch = 0.0
+    u.poke = 0; u.nudge = 0
+}
+
+pub fn Ui.panel(mut u: Ui, id: u32, r: R) {
+    u.panels.push(Panel { id: id, r: r, c0: u.cmds.len(), c1: 0, t0: u.text.len(), t1: 0 })
+    u.at = r
+    u.clip = r
+}
+/// This panel is part of a rounded card: nothing is painted outside the card's corners.
+pub fn Ui.card(mut u: Ui, card: R) { u.put(8, 0, card, 22.0, 0.0, 0, 0); u.rounded = true }
+pub fn Ui.end_panel(mut u: Ui) {
+    if u.rounded { u.put(9, 0, u.at, 0.0, 0.0, 0, 0); u.rounded = false }
+    let k = u.panels.len() - 1
+    u.panels[k].c1 = u.cmds.len()
+    u.panels[k].t1 = u.text.len()
+    // Between panels the mouse may be anywhere; the last panel's edges must not hide it.
+    u.clip = rect(0.0, 0.0, u.w, u.h)
+}
+
+fn Ui.put(mut u: Ui, op: u32, color: u32, r: R, round: f32, p: f32, t0: u32, t1: u32) {
+    u.cmds.push(Cmd { op: op, color: color, x: r.x - u.at.x, y: r.y - u.at.y, w: r.w, h: r.h, r: round, p: p, t0: t0, t1: t1 })
+}
+fn Ui.words(mut u: Ui, s: str) -> (u32, u32) {
+    let base = u.panels[u.panels.len() - 1].t0
+    let a = (u.text.len() - base).to_u32()
+    for i in 0..s.len() { u.text.push(s.byte(i)) }
+    (a, (u.text.len() - base).to_u32())
+}
+
+pub fn Ui.fill(mut u: Ui, r: R, round: f32, color: u32) { u.put(1, color, r, round, 0.0, 0, 0) }
+pub fn Ui.outline(mut u: Ui, r: R, round: f32, width: f32, color: u32) { u.put(2, color, r, round, width, 0, 0) }
+pub fn Ui.shade(mut u: Ui, r: R, round: f32, from: u32, to: u32) { u.put(3, from, r, round, 0.0, to, 0) }
+pub fn Ui.shade_across(mut u: Ui, r: R, round: f32, from: u32, to: u32) { u.put(3, from, r, round, 1.0, to, 0) }
+pub fn Ui.write(mut u: Ui, r: R, s: str, size: f32, weight: u32, align: u32, color: u32) {
+    if s.len() == 0 { return }
+    let (a, b) = u.words(s)
+    u.put(4, color, r, (weight + align * 8).to_f32(), size, a, b)
+}
+pub fn Ui.symbol(mut u: Ui, r: R, name: str, size: f32, color: u32) { let (a, b) = u.words(name); u.put(5, color, r, 0.0, size, a, b) }
+pub fn Ui.art(mut u: Ui, r: R, inst: u32, alpha: f32) { u.put(6, fade(0, alpha), r, 0.0, 0.0, inst, 0) }
+pub fn Ui.line(mut u: Ui, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: u32) {
+    u.cmds.push(Cmd { op: 7, color: color, x: x0 - u.at.x, y: y0 - u.at.y, w: x1 - u.at.x, h: y1 - u.at.y, r: 0.0, p: width, t0: 0, t1: 0 })
+}
+pub fn Ui.cut(mut u: Ui, r: R, round: f32) { u.put(8, 0, r, round, 0.0, 0, 0); u.clip = r }
+pub fn Ui.uncut(mut u: Ui) { u.put(9, 0, u.at, 0.0, 0.0, 0, 0); u.clip = u.at }
+pub fn Ui.wave(mut u: Ui, r: R, first: u32, count: u32, loud: f32, color: u32) { u.put(10, color, r, 0.0, loud, first, count) }
+pub fn Ui.shadow(mut u: Ui, r: R, round: f32, blur: f32, color: u32) { u.put(11, color, r, round, blur, 0, 0) }
+pub fn Ui.arc(mut u: Ui, x: f32, y: f32, radius: f32, from: f32, to: f32, width: f32, color: u32) {
+    u.cmds.push(Cmd { op: 12, color: color, x: x - u.at.x, y: y - u.at.y, w: radius, h: from, r: to, p: width, t0: 0, t1: 0 })
+}
+pub fn Ui.triangle(mut u: Ui, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, color: u32) {
+    u.cmds.push(Cmd { op: 13, color: color, x: ax - u.at.x, y: ay - u.at.y, w: bx - u.at.x, h: by - u.at.y, r: cx - u.at.x, p: cy - u.at.y, t0: 0, t1: 0 })
+}
+
+// ---- Being used -------------------------------------------------------------------
+
+pub fn Ui.over(u: Ui, r: R) -> bool { !u.blocked && !u.cover.has(u.mx, u.my) && r.has(u.mx, u.my) && u.clip.has(u.mx, u.my) }
+pub fn Ui.hover(u: Ui, id: u32, r: R) -> bool { u.over(r) && (u.active == 0 || u.active == id) }
+/// The mouse just went down here.
+pub fn Ui.grab(mut u: Ui, id: u32, r: R) -> bool {
+    if u.pressed && u.active == 0 && u.over(r) { u.active = id; return true }
+    false
+}
+pub fn Ui.click(mut u: Ui, id: u32, r: R) -> bool {
+    if u.poke == id && !u.blocked { return true }
+    let _ = u.grab(id, r)
+    if u.over(r) && u.cursor == 0 { u.cursor = 3 }
+    u.active == id && u.released && u.over(r)
+}
+
+fn Ui.said(mut u: Ui, s: str) -> (u32, u32) {
+    let a = u.says.len().to_u32()
+    for i in 0..s.len() { u.says.push(s.byte(i)) }
+    (a, u.says.len().to_u32())
+}
+pub const BUTTON: u32 = 0
+pub const TICK: u32 = 1
+pub const SLIDER: u32 = 2
+pub const WORDS: u32 = 3
+pub const CHOICE: u32 = 4
+/// Tells VoiceOver about a control.
+pub fn Ui.describe(mut u: Ui, id: u32, role: u32, r: R, label: str, value: str, on: bool) {
+    if u.blocked { return }
+    // Leave out what is scrolled away.
+    if r.y + r.h <= u.clip.y || r.y >= u.clip.y + u.clip.h || r.x + r.w <= u.clip.x || r.x >= u.clip.x + u.clip.w { return }
+    let (a, b) = u.said(label)
+    let (c, d) = u.said(value)
+    u.accs.push(Acc { id: id, role: role, on: if on { 1 } else { 0 }, t0: a, t1: b, v0: c, v1: d, x: r.x, y: r.y, w: r.w, h: r.h })
+}
+fn Ui.hint(mut u: Ui, id: u32, r: R, s: str) {
+    if s.len() > 0 && u.hover(id, r) && !u.down { u.tip = s.clone(); u.tip_x = r.x + r.w / 2.0; u.tip_y = r.y + r.h + 8.0 }
+}
+
+// ---- Controls ---------------------------------------------------------------------
+
+/// A button with a picture. `label` is spoken and shown as a hint.
+pub fn Ui.icon(mut u: Ui, id: u32, r: R, name: str, label: str, on: bool, tint: u32) -> bool {
+    let hit = u.click(id, r)
+    let hot = u.hover(id, r)
+    let c = u.c
+    let round = std.f32.min(r.w, r.h) / 2.0
+    if on { u.fill(r, round, fade(tint, if hot { 0.24 } else { 0.16 })) } else if hot { u.fill(r, round, c.faint) }
+    if u.active == id { u.fill(r, round, c.faint) }
+    u.symbol(r, name, std.f32.min(r.h * 0.46, 20.0), if on { if tint == c.accent { c.ink } else { tint } } else if hot { c.text } else { c.soft })
+    u.describe(id, BUTTON, r, label, if on { "on" } else { "" }, on)
+    u.hint(id, r, label)
+    hit
+}
+
+pub fn Ui.button(mut u: Ui, id: u32, r: R, icon: str, label: str, strong: bool) -> bool {
+    let hit = u.click(id, r)
+    let c = u.c
+    let ground = if strong { c.accent } else { c.raised }
+    let ink = if strong { c.on_accent } else { c.text }
+    u.fill(r, r.h / 2.0, if u.hover(id, r) { mix(ground, if strong { 0x000000FF } else { c.text }, 0.07) } else { ground })
+    if icon.len() > 0 {
+        u.symbol(rect(r.x + 14.0, r.y, 20.0, r.h), icon, 14.0, ink)
+        u.write(rect(r.x + 40.0, r.y, r.w - 48.0, r.h), label, 14.0, SEMI, LEFT, ink)
+    } else { u.write(r.in_by(8.0, 0.0), label, 14.0, SEMI, MIDDLE, ink) }
+    u.describe(id, BUTTON, r, label, "", false)
+    hit
+}
+
+/// Shows the present choice; pressing it should open a menu.
+pub fn Ui.choice(mut u: Ui, id: u32, r: R, label: str, value: str) -> bool {
+    let hit = u.click(id, r)
+    let c = u.c
+    u.fill(r, 12.0, if u.hover(id, r) { mix(c.raised, c.text, 0.07) } else { c.raised })
+    u.write(rect(r.x + 11.0, r.y, r.w - 34.0, r.h), value, 14.0, MEDIUM, LEFT, c.text)
+    u.symbol(rect(r.x + r.w - 24.0, r.y, 18.0, r.h), "chevron.up.chevron.down", 10.5, c.dim)
+    u.describe(id, CHOICE, r, label, value, false)
+    u.hint(id, r, label)
+    hit
+}
+
+/// Two or more buttons in one frame. Returns the one pressed, or -1.
+pub fn Ui.segments(mut u: Ui, id: u32, r: R, names: [str], now: u64) -> i64 {
+    let c = u.c
+    let out: i64 = -1
+    u.fill(r, r.h / 2.0, c.raised)
+    let w = r.w / names.len().to_f32()
+    for i in 0..names.len() {
+        let b = rect(r.x + i.to_f32() * w, r.y, w, r.h).in_by(2.0, 2.0)
+        let k = id + i.to_u32()
+        if u.click(k, b) { out = i.to_i64() }
+        if i == now { u.shadow(b, b.h / 2.0, 5.0, 0x00000030); u.fill(b, b.h / 2.0, c.chosen) } else if u.hover(k, b) { u.fill(b, b.h / 2.0, c.faint) }
+        u.write(b.in_by(4.0, 0.0), names[i], 14.0, SEMI, MIDDLE, if i == now { c.text } else { c.soft })
+        u.describe(k, BUTTON, b, names[i], if i == now { "selected" } else { "" }, i == now)
+    }
+    out
+}
+
+/// The same with a picture before every word.
+pub fn Ui.tabs(mut u: Ui, id: u32, r: R, names: [str], icons: [str], now: u64) -> i64 {
+    let c = u.c
+    let out: i64 = -1
+    u.fill(r, r.h / 2.0, c.raised)
+    let w = r.w / names.len().to_f32()
+    for i in 0..names.len() {
+        let b = rect(r.x + i.to_f32() * w, r.y, w, r.h).in_by(2.0, 2.0)
+        let k = id + i.to_u32()
+        if u.click(k, b) { out = i.to_i64() }
+        if i == now { u.shadow(b, b.h / 2.0, 5.0, 0x00000030); u.fill(b, b.h / 2.0, c.chosen) } else if u.hover(k, b) { u.fill(b, b.h / 2.0, c.faint) }
+        let ink = if i == now { c.text } else { c.soft }
+        let long = names[i].len().to_f32() * 7.9 + 24.0
+        let x = b.x + (b.w - long) / 2.0
+        u.symbol(rect(x, b.y, 18.0, b.h), icons[i], 13.0, ink)
+        u.write(rect(x + 24.0, b.y, b.x + b.w - x - 24.0, b.h), names[i], 14.0, SEMI, LEFT, ink)
+        u.describe(k, BUTTON, b, names[i], if i == now { "selected" } else { "" }, i == now)
+    }
+    out
+}
+
+/// Percent for the ear and the eye.
+pub fn percent(v: f32) -> str { "${(v * 100.0 + 0.5).to_u32()}%" }
+
+/// Returns the new value, from 0 to 1. A double click goes back to `rest`.
+pub fn Ui.slider(mut u: Ui, id: u32, r: R, label: str, value: f32, rest: f32) -> f32 {
+    let c = u.c
+    let v = value
+    let grabbed = u.grab(id, r)
+    if u.active == id {
+        v = std.f32.clamp((u.mx - r.x - 8.0) / (r.w - 16.0), 0.0, 1.0)
+        if grabbed && u.clicks == 2 { v = rest; u.active = 0 }
+    }
+    if u.nudge == id { v = std.f32.clamp(v + u.nudge_by * 0.05, 0.0, 1.0) }
+    if u.over(r) && u.cursor == 0 { u.cursor = 3 }
+    let y = r.y + r.h / 2.0
+    let x = r.x + 8.0 + v * (r.w - 16.0)
+    u.fill(rect(r.x + 4.0, y - 3.0, r.w - 8.0, 6.0), 3.0, mix(c.field, c.text, 0.16))
+    u.fill(rect(r.x + 4.0, y - 3.0, x - r.x - 4.0, 6.0), 3.0, c.accent)
+    u.shadow(rect(x - 9.0, y - 9.0, 18.0, 18.0), 9.0, 5.0, 0x00000050)
+    u.fill(rect(x - 9.0, y - 9.0, 18.0, 18.0), 9.0, 0xFFFFFFFF)
+    u.outline(rect(x - 9.0, y - 9.0, 18.0, 18.0), 9.0, 0.5, 0x00000026)
+    u.describe(id, SLIDER, r, label, percent(v), false)
+    if u.active == id { u.tip = "$label ${percent(v)}"; u.tip_x = x; u.tip_y = r.y + r.h + 4.0 } else { u.hint(id, r, label) }
+    v
+}
+
+/// A round control, turned by dragging up and down. `shown` is the value in words.
+pub fn Ui.knob(mut u: Ui, id: u32, x: f32, y: f32, radius: f32, label: str, shown: str, value: f32, rest: f32, middle: bool) -> f32 {
+    let c = u.c
+    let r = rect(x - radius, y - radius, radius * 2.0, radius * 2.0)
+    let v = value
+    if u.grab(id, r) && u.clicks == 2 { v = rest; u.active = 0 }
+    if u.active == id { v = std.f32.clamp(v + (u.press_y - u.my) / 160.0, 0.0, 1.0); u.press_y = u.my }
+    if u.nudge == id { v = std.f32.clamp(v + u.nudge_by * 0.05, 0.0, 1.0) }
+    if (u.over(r) && u.cursor == 0) || u.active == id { u.cursor = 2 }
+    let a0: f32 = 2.356
+    let span: f32 = 4.712
+    let wide = std.f32.max(radius * 0.13, 2.5)
+    u.arc(x, y, radius - wide, a0, a0 + span, wide, mix(c.field, c.text, 0.16))
+    let from = if middle { a0 + span / 2.0 } else { a0 }
+    let to = a0 + span * v
+    if std.f32.max(to - from, from - to) > 0.02 { u.arc(x, y, radius - wide, std.f32.min(from, to), std.f32.max(from, to), wide, c.accent) }
+    let k = r.in_by(radius * 0.3, radius * 0.3)
+    u.shadow(k, radius, 4.0, 0x00000040)
+    u.fill(k, radius, if c.panel == 0xFFFFFFFF { 0xFFFFFFFF } else { 0x55555CFF })
+    u.outline(k, radius, 0.5, 0x00000026)
+    u.line(x + std.f32.cos(to) * radius * 0.28, y + std.f32.sin(to) * radius * 0.28, x + std.f32.cos(to) * radius * 0.58, y + std.f32.sin(to) * radius * 0.58, 2.5, c.text)
+    u.describe(id, SLIDER, r, label, shown, false)
+    if u.active == id || u.hover(id, r) { u.tip = "$label $shown"; u.tip_x = x; u.tip_y = y + radius + 6.0 }
+    v
+}
+
+/// Keeps a scroll position inside its content after the wheel moved over `r`.
+pub fn Ui.scroll(u: Ui, r: R, at: f32, content: f32, across: bool) -> f32 {
+    let v = at
+    if u.over(r) { v -= if across { u.wheel_x } else { u.wheel_y } }
+    std.f32.clamp(v, 0.0, std.f32.max(content - (if across { r.w } else { r.h }), 0.0))
+}
+pub fn Ui.scroll_mark(mut u: Ui, r: R, at: f32, content: f32) {
+    if content <= r.h { return }
+    let h = std.f32.max(r.h * r.h / content, 30.0)
+    u.fill(rect(r.x + r.w - 8.0, r.y + 3.0 + (r.h - 6.0 - h) * at / (content - r.h), 5.0, h), 2.5, fade(u.c.text, 0.22))
+}

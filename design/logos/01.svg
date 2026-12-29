@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Fruit Band"><title>Fruit Band</title>
+<rect width="1024" height="1024" rx="230" fill="#FFE9E4"/><path d="M356 690V372Q356 334 392 326L676 262Q716 254 716 294V640" fill="none" stroke="#2A1730" stroke-width="54" stroke-linecap="round" stroke-linejoin="round"/><circle cx="276" cy="708" r="128" fill="#E5243B"/><circle cx="636" cy="652" r="128" fill="#E5243B"/><path d="M206 676Q220 622 272 614M566 620Q580 566 632 558" stroke="#fff" stroke-width="26" stroke-linecap="round" fill="none" opacity=".85"/><path transform="translate(372 322) rotate(-62) scale(1.05)" d="M0 0C20-90 110-140 214-120C204-20 110 40 0 0Z" fill="#1FA85B"/>
+</svg>

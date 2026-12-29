@@ -1,0 +1,10 @@
+.DS_Store
+.wrangler
+*.tmp
+mac/bank/out
+mac/bank/src
+mac/build
+node_modules
+pc/build
+release
+site/out

@@ -1,0 +1,747 @@
+/// The window: control bar, library, tracks and timeline. The lower panel is in lower.blood.
+namespace studio
+
+pub const TOP: f32 = 64.0
+pub const LIB: f32 = 316.0
+/// Room around the cards.
+pub const GAP: f32 = 10.0
+const HEAD: f32 = 316.0
+const RULER: f32 = 46.0
+const ROW: f32 = 84.0
+
+// Kinds of drag.
+pub const D_REGION: u32 = 1
+pub const D_TRIM_END: u32 = 2
+pub const D_TRIM_START: u32 = 3
+pub const D_LOOP: u32 = 4
+pub const D_CONTROL: u32 = 5
+pub const D_NOTE: u32 = 6
+pub const D_NOTE_END: u32 = 7
+pub const D_BOX: u32 = 8
+pub const D_VEL: u32 = 9
+pub const D_CYCLE: u32 = 10
+pub const D_HEAD: u32 = 11
+pub const D_SPLIT: u32 = 12
+pub const D_DOT: u32 = 13
+
+pub const FAMILIES: [str; 9] = ["Keys", "Plucked strings", "Bowed strings", "Flutes", "Reeds and brass", "Bells and mallets", "Voice and synth", "Drums", "Sound effects"]
+// "Sound effects" has no button: those sounds only play in songs that already use them.
+const SHORT: [str; 9] = ["All", "Keys", "Plucked", "Bowed", "Flutes", "Reeds", "Bells", "Synth", "Drums"]
+/// How wide each word is, so every button has the same room around its word.
+const CHIP_W: [f32; 9] = [17.0, 28.0, 47.0, 39.0, 37.0, 37.0, 30.0, 36.0, 40.0]
+const TINTS: [u32; 9] = [0x3D8BFFFF, 0xF07A00FF, 0xE0306EFF, 0x0EA5E9FF, 0xF5B400FF, 0x7A4DFFFF, 0x0E9F8EFF, 0xE5243BFF, 0x22A34AFF]
+
+pub fn App.tint(a: App, i: u64) -> u32 {
+    if i >= a.song.tracks.len() || a.song.tracks[i].mic { return 0x8E8E96FF }
+    a.tint_of(a.song.tracks[i].inst)
+}
+fn App.tint_of(a: App, inst: u32) -> u32 {
+    let f = a.book.instruments[inst.to_u64()].family
+    for k in 0..9u64 { if FAMILIES[k] == f { return TINTS[k] } }
+    TINTS[0]
+}
+pub fn App.found(a: App) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let q = a.find.trim().clone()
+    for i in 0..a.book.instruments.len() {
+        let x = a.book.instruments[i]
+        if x.family == "Sound effects" { continue }
+        if q.len() == 0 && a.family > 0 && x.family != FAMILIES[a.family - 1] { continue }
+        if q.len() > 0 && !matches(q, "${x.name} ${x.from} ${x.family} ${x.about}") { continue }
+        out.push(i.to_u32())
+    }
+    out
+}
+/// Every word of the search is somewhere in the text.
+pub fn matches(q: str, text: str) -> bool {
+    let t = lower(text)
+    for w in lower(q).split(" ") { if w.len() > 0 && !t.contains(w) { return false } }
+    true
+}
+pub fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() { let b = s.byte(i); out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b }) }
+    out.to_str() ?? ""
+}
+
+/// An instrument on a tile in its family's colour, pale enough to show dark ones.
+pub fn App.picture(mut a: App, r: R, inst: u32) {
+    a.ui.fill(r, r.w * 0.26, mix(if a.dark { 0xE4E4EAFF } else { 0xF6F6F9FF }, a.tint_of(inst), if a.dark { 0.24 } else { 0.14 }))
+    a.ui.art(r.in_by(r.w * 0.06, r.w * 0.06), inst, 1.0)
+}
+
+/// Height of the lower panel now, and room for the timeline.
+pub fn App.lower_height(a: App) -> f32 { if a.pref.bottom { std.f32.clamp(a.pref.height.to_f32(), 250.0, std.f32.max(a.ui.h - TOP - 200.0, 250.0)) } else { 0.0 } }
+fn App.left(a: App) -> f32 { if a.pref.library { LIB + GAP * 2.0 } else { GAP } }
+pub fn App.lower_card(a: App) -> R { rect(GAP, a.ui.h - a.lower_height(), a.ui.w - GAP * 2.0, a.lower_height() - GAP) }
+pub fn App.lane_width(a: App) -> f32 { std.f32.max(a.ui.w - a.left() - GAP - HEAD, 100.0) }
+
+pub fn App.frame(mut a: App) needs { Sh } {
+    a.ui.start()
+    if a.track >= a.song.tracks.len() { a.track = std.num.max(a.song.tracks.len(), 1) - 1 }
+    a.ui.blocked = a.help || a.sheet > 0 || a.export.len() > 0
+    let w = a.ui.w
+    let h = a.ui.h
+    let low = a.lower_height()
+    Sh.begin()
+    // The ground, with the shadow and edge of every card.
+    let tall = h - TOP - if low > 0.0 { low + GAP } else { GAP }
+    let lib = rect(GAP, TOP, LIB, tall)
+    let time = rect(a.left(), TOP, w - a.left() - GAP, tall)
+    a.ui.panel(0, rect(0.0, 0.0, w, h))
+    a.ui.fill(rect(0.0, 0.0, w, h), 0.0, a.ui.c.ground)
+    if a.pref.library { a.raise(lib) }
+    a.raise(time)
+    if low > 0.0 { a.raise(a.lower_card()) }
+    a.ui.end_panel()
+    // It ends above the cards, so their upper edge stays whole.
+    a.bar(rect(0.0, 0.0, w, TOP - 6.0))
+    if a.pref.library { a.library(lib) }
+    a.timeline(time)
+    if a.pref.bottom { a.lower_panel(a.lower_card()) }
+    a.on_top()
+    if a.ui.released && a.drag != 0 { a.end_drag() }
+    a.ui.finish()
+    for p in a.ui.panels { Sh.panel(p.id, p.r.x, p.r.y, p.r.w, p.r.h, a.ui.cmds.view_of()[p.c0..p.c1], a.ui.text.view_of()[p.t0..p.t1]) }
+    Sh.cursor(a.ui.cursor)
+    Sh.commit(a.ui.accs, a.ui.says)
+}
+
+fn App.raise(mut a: App, r: R) {
+    a.ui.shadow(r, 22.0, 14.0, if a.dark { 0x00000066 } else { 0x1818301A })
+    a.ui.fill(r.in_by(-1.0, -1.0), 23.0, a.ui.c.line)
+    a.ui.fill(r, 22.0, a.ui.c.panel)
+}
+
+/// A slider or knob changed the song: undo treats the whole drag as one step.
+pub fn App.settle(mut a: App, id: u32, changed: bool) {
+    if a.ui.active == id && a.drag == 0 { a.begin_drag(D_CONTROL, id) }
+    if changed {
+        if a.drag == D_CONTROL { a.drag_moved = true; a.send_setup = true } else { a.edited = true; a.send_setup = true; a.save_at = a.now + 0.6 }
+    }
+}
+
+// ---- Control bar ------------------------------------------------------------------
+
+fn App.bar(mut a: App, r: R) needs { Sh } {
+    let c = a.ui.c
+    a.ui.panel(1, r)
+    a.ui.fill(r, 0.0, c.ground)
+    let y: f32 = 12.0
+    if a.ui.icon(10, rect(92.0, y, 40.0, 40.0), "books.vertical.fill", "Instruments", a.pref.library, c.accent) { a.command(50) }
+    if a.ui.icon(11, rect(134.0, y, 40.0, 40.0), "pianokeys", "Lower panel", a.pref.bottom, c.accent) { a.command(51) }
+    if a.ui.icon(12, rect(176.0, y, 40.0, 40.0), "questionmark.circle", "Guides and shortcuts", a.sheet == 2, c.accent) { a.command(71) }
+    if a.ui.icon(24, rect(218.0, y, 40.0, 40.0), "gearshape", "Settings and AI agents", a.sheet == 3, c.accent) { a.command(65) }
+    // In a narrow window the volume is only in the mixer.
+    let wide = r.w > 1330.0
+    let mid = std.f32.max(std.f32.min((r.w - 648.0) / 2.0, r.w - (if wide { 338.0 } else { 160.0 }) - 648.0), 266.0)
+    if a.ui.icon(13, rect(mid, y, 40.0, 40.0), "backward.end.fill", "Go to the start (Return)", false, c.text) { a.command(42) }
+    if a.ui.icon(14, rect(mid + 42.0, y, 48.0, 40.0), if a.playing { "stop.fill" } else { "play.fill" }, if a.playing { "Stop (Space)" } else { "Play (Space)" }, a.playing, c.good) { a.play() }
+    if a.ui.icon(15, rect(mid + 92.0, y, 48.0, 40.0), "record.circle.fill", if a.recording { "Stop recording" } else { "Record (\\)" }, true, c.record) { a.record() }
+    if a.ui.icon(16, rect(mid + 142.0, y, 40.0, 40.0), "repeat", "Cycle: play one part again and again", a.song.cycle, c.cycle) { a.command(43) }
+    // The screen.
+    let s = rect(mid + 192.0, 8.0, 352.0, 48.0)
+    a.ui.fill(s.in_by(-1.0, -1.0), 15.0, c.line)
+    a.ui.fill(s, 14.0, c.screen)
+    let ink = c.text
+    let weak = c.dim
+    a.ui.write(rect(s.x + 8.0, s.y + 31.0, 62.0, 13.0), "BAR", 11.0, SEMI, MIDDLE, weak)
+    a.ui.write(rect(s.x + 74.0, s.y + 31.0, 62.0, 13.0), "BEAT", 11.0, SEMI, MIDDLE, weak)
+    let t = rect(s.x + 138.0, s.y, 74.0, s.h)
+    if a.ui.click(17, t) { a.command(46) }
+    if a.ui.hover(17, t) { a.ui.fill(t.in_by(2.0, 4.0), 10.0, c.faint) }
+    a.ui.write(rect(t.x, s.y + 5.0, t.w, 26.0), "${a.song.bpm}", 23.0, SEMI + DIGITS, MIDDLE, ink)
+    a.ui.write(rect(t.x, s.y + 31.0, t.w, 13.0), "TEMPO", 11.0, SEMI, MIDDLE, weak)
+    a.ui.describe(17, CHOICE, t, "Tempo", "${a.song.bpm}", false)
+    if a.ui.nudge == 17 { a.keep(); a.song.set_tempo((a.song.bpm.to_i64() + a.ui.nudge_by.to_i64()).to_u32()); a.changed() }
+    let k = rect(s.x + 210.0, s.y, 138.0, s.h)
+    if a.ui.click(18, k) { let l = ""; for i in 0..12u32 { l.push("${if i == a.song.root { "*" } else { "" }}${pitch_name(i)}${if i < 11 { "\n" } else { "" }}") }; popup(2, k, l) }
+    if a.ui.hover(18, k) { a.ui.fill(k.in_by(2.0, 4.0), 10.0, c.faint) }
+    let scale = a.book.scales[a.song.scale.to_u64()].name.clone()
+    a.ui.write(rect(k.x + 4.0, s.y + 5.0, k.w - 8.0, 26.0), pitch_name(a.song.root), 23.0, SEMI + DIGITS, MIDDLE, ink)
+    a.ui.write(rect(k.x + 4.0, s.y + 31.0, k.w - 8.0, 13.0), scale, 11.0, SEMI, MIDDLE, weak)
+    a.ui.describe(18, CHOICE, k, "Key", "${pitch_name(a.song.root)} $scale", false)
+    if a.ui.icon(19, rect(mid + 554.0, y, 44.0, 40.0), "metronome.fill", "Metronome", a.song.metro, c.accent) { a.command(44) }
+    if a.ui.icon(20, rect(mid + 600.0, y, 44.0, 40.0), "4.circle", "Count-in: four clicks before recording", a.song.count_in, c.accent) { a.command(45) }
+    let x = r.w - 330.0
+    if wide {
+    a.ui.symbol(rect(x, y, 26.0, 40.0), "speaker.wave.2.fill", 14.0, c.soft)
+    let v = a.ui.slider(21, rect(x + 26.0, y - 4.0, 140.0, 40.0), "Volume", a.song.volume.to_f32(), 0.8)
+    a.settle(21, v.to_f64() != a.song.volume.to_f32().to_f64())
+    if v != a.song.volume.to_f32() { a.song.volume = v.to_f64() }
+    }
+    let out = rect(r.w - 152.0, y + 1.0, 138.0, 38.0)
+    if a.ui.button(22, out, "square.and.arrow.up", "Save sound", true) { popup(6, out, "Whole song as WAV, best quality\nWhole song as M4A, small file\n-\nFirst 15 seconds, for a video\nFirst 30 seconds\nFirst 60 seconds\n-\nEvery track as its own file\nNotes as MIDI") }
+    // Any free place moves the window.
+    if a.ui.pressed && a.ui.active == 0 && a.ui.over(r) { a.ui.active = 9; Sh.drag_window(a.ui.clicks) }
+    a.ui.end_panel()
+    // The clock changes all the time, so it has a panel of its own.
+    let count = a.pos < a.rec_from && a.recording
+    let p = std.f64.max(a.pos, 0.0).to_u32()
+    a.ui.panel(2, rect(s.x + 6.0, s.y + 3.0, 130.0, 29.0))
+    a.ui.write(rect(s.x + 8.0, s.y + 4.0, 62.0, 27.0), if count { "–" } else { "${p / BAR + 1}" }, 23.0, SEMI + DIGITS, MIDDLE, if a.recording { c.record } else { ink })
+    a.ui.write(rect(s.x + 74.0, s.y + 4.0, 62.0, 27.0), "${p % BAR / BEAT + 1}", 23.0, SEMI + DIGITS, MIDDLE, if a.recording { c.record } else { ink })
+    a.ui.end_panel()
+    if !wide { return }
+    a.ui.panel(3, rect(x + 30.0, y + 31.0, 132.0, 8.0))
+    for i in 0..2u64 { a.meter(rect(x + 34.0, y + 31.0 + i.to_f32() * 4.0, 124.0, 3.0), a.levels[20 + i], false) }
+    a.ui.end_panel()
+}
+
+/// Loudness as a strip, from left to right or from the bottom up.
+pub fn App.meter(mut a: App, r: R, level: f32, up: bool) {
+    let c = a.ui.c
+    a.ui.fill(r, 1.5, mix(c.field, c.text, 0.12))
+    if level <= 0.002 { return }
+    // 50 dB fit on the strip, as the ear hears them.
+    let v = std.f32.clamp(1.0 + 20.0 * std.f32.ln(level) / 2.302585 / 50.0, 0.0, 1.0)
+    let ink = if level > 0.95 { c.record } else if level > 0.6 { c.cycle } else { c.good }
+    if up { a.ui.fill(rect(r.x, r.y + r.h * (1.0 - v), r.w, r.h * v), 1.5, ink) } else { a.ui.fill(rect(r.x, r.y, r.w * v, r.h), 1.5, ink) }
+}
+
+// ---- Library ----------------------------------------------------------------------
+
+fn App.library(mut a: App, r: R) needs { Sh } {
+    let c = a.ui.c
+    a.ui.panel(4, r)
+    a.ui.card(r)
+    a.ui.fill(r, 0.0, c.panel)
+    if !a.ui.blocked { Sh.field(1, r.x + 12.0, r.y + 13.0, r.w - 24.0, 32.0, bytes("Name, country or family")) }
+    let x = r.x + 12.0
+    let y = r.y + 57.0
+    let bx = x
+    for i in 0..9u64 {
+        if i == 5 { bx = x }
+        let bw = CHIP_W[i] + if i < 5 { (r.w - 24.0 - 24.0 - 168.0) / 5.0 } else { (r.w - 24.0 - 18.0 - 143.0) / 4.0 }
+        let b = rect(bx, y + (i / 5).to_f32() * 36.0, bw, 30.0)
+        bx += bw + 6.0
+        let id = 30 + i.to_u32()
+        let on = a.family == i && a.find.len() == 0
+        if a.ui.click(id, b) { a.family = i; a.lib_y = 0.0 }
+        a.ui.fill(b, 15.0, if on { c.accent } else if a.ui.hover(id, b) { mix(c.raised, c.text, 0.1) } else { c.raised })
+        a.ui.write(b, SHORT[i], 12.5, SEMI, MIDDLE, if on { c.on_accent } else { c.soft })
+        a.ui.describe(id, BUTTON, b, SHORT[i], if on { "selected" } else { "" }, on)
+    }
+    let list = rect(r.x, y + 78.0, r.w - 1.0, r.h - 135.0)
+    let ids = a.found()
+    let tall: f32 = 58.0
+    a.lib_y = a.ui.scroll(list, a.lib_y, ids.len().to_f32() * tall + 8.0, false)
+    a.ui.cut(list, 0.0)
+    if ids.len() == 0 { a.ui.write(rect(list.x + 16.0, list.y + 16.0, list.w - 32.0, 24.0), "No instrument matches this.", 14.0, PLAIN, LEFT, c.soft)
+        if a.ui.button(41, rect(list.x + 16.0, list.y + 48.0, 130.0, 34.0), "", "Show all", false) { a.find = ""; a.family = 0; Sh.field_clear(1) } }
+    let now = if a.on_mic() || a.song.tracks.len() == 0 { 9999 } else { a.inst() }
+    for k in 0..ids.len() {
+        let b = rect(list.x + 8.0, list.y + k.to_f32() * tall - a.lib_y, list.w - 18.0, tall - 4.0)
+        if b.y + b.h < list.y || b.y > list.y + list.h { continue }
+        let i = ids[k]
+        let id = 1000 + i
+        if a.ui.click(id, b) { a.choose(i) }
+        if i == now { a.ui.fill(b, 14.0, fade(c.accent, 0.14)) } else if a.ui.hover(id, b) { a.ui.fill(b, 14.0, c.faint) }
+        a.picture(rect(b.x + 6.0, b.y + 3.0, 48.0, 48.0), i)
+        let info = a.book.instruments[i.to_u64()].clone()
+        a.ui.write(rect(b.x + 62.0, b.y + 8.0, b.w - 70.0, 20.0), info.name, 15.0, SEMI, LEFT, c.text)
+        if Sh.real(i) == 1 { a.ui.symbol(rect(b.x + b.w - 26.0, b.y + 17.0, 20.0, 20.0), "waveform", 13.0, c.dim) }
+        a.ui.write(rect(b.x + 62.0, b.y + 28.0, b.w - 70.0, 17.0), info.from, 13.0, PLAIN, LEFT, c.dim)
+        a.ui.describe(id, BUTTON, b, "${info.name}, ${info.from}", if i == now { "selected" } else { "" }, i == now)
+    }
+    a.ui.uncut()
+    a.ui.scroll_mark(list, a.lib_y, ids.len().to_f32() * tall + 8.0)
+    a.ui.end_panel()
+}
+
+// ---- Tracks and timeline ----------------------------------------------------------
+
+fn App.to_x(a: App, lanes: R, ticks: f64) -> f32 { lanes.x + (ticks / BAR.to_f64() * a.pref.zoom).to_f32() - a.sx }
+fn App.to_ticks(a: App, lanes: R, x: f32) -> f64 { std.f64.max((x - lanes.x + a.sx).to_f64() / a.pref.zoom * BAR.to_f64(), 0.0) }
+/// Steps that make sense at this zoom: whole bars from far away, sixteenths close up.
+fn App.grid(a: App) -> f64 { if a.ui.mods & 8 != 0 { 10.0 } else if a.pref.zoom < 50.0 { 1920.0 } else if a.pref.zoom < 260.0 { 480.0 } else { 120.0 } }
+fn round_to(v: f64, g: f64) -> f64 { std.f64.floor(v / g + 0.5) * g }
+
+fn App.timeline(mut a: App, r: R) needs { Sh } {
+    let c = a.ui.c
+    let lanes = rect(r.x + HEAD, r.y + RULER, r.w - HEAD, r.h - RULER)
+    let ruler = rect(lanes.x, r.y, lanes.w, RULER)
+    let heads = rect(r.x, lanes.y, HEAD, lanes.h)
+    // Scrolling and zooming.
+    if a.ui.over(lanes) || a.ui.over(ruler) {
+        let by = a.ui.pinch + if a.ui.mods & 8 != 0 { a.ui.wheel_y * 0.01 } else { 0.0 }
+        if by != 0.0 {
+            let t = a.to_ticks(lanes, a.ui.mx)
+            a.pref.zoom = std.f64.clamp(a.pref.zoom * (1.0 + by.to_f64()), 12.0, 900.0)
+            a.sx = std.f32.max((t / BAR.to_f64() * a.pref.zoom).to_f32() - (a.ui.mx - lanes.x), 0.0)
+            if a.ui.mods & 8 != 0 { a.ui.wheel_y = 0.0 }
+        }
+    }
+    let wide = a.song.bars.to_f32() * a.pref.zoom.to_f32() + 80.0
+    a.sx = a.ui.scroll(rect(lanes.x, r.y, lanes.w, r.h), a.sx, wide, true)
+    let tall = a.song.tracks.len().to_f32() * ROW + 70.0
+    a.sy = a.ui.scroll(rect(r.x, lanes.y, r.w, lanes.h), a.sy, tall, false)
+    // The line held at an edge rolls the song on, so every bar can be reached.
+    if a.drag == D_HEAD {
+        let past = std.f32.min(a.ui.mx - lanes.x - 24.0, 0.0) + std.f32.max(a.ui.mx - lanes.x - lanes.w + 24.0, 0.0)
+        a.sx = std.f32.clamp(a.sx + std.f32.clamp(past * 0.5, -60.0, 60.0), 0.0, std.f32.max(wide - lanes.w, 0.0))
+    }
+    if a.show_line { a.show_line = false; a.into_view(lanes, wide) }
+    if a.playing && a.drag == 0 {
+        let x = a.to_x(lanes, a.pos)
+        if x > lanes.x + lanes.w - 30.0 || x < lanes.x { a.sx = std.f32.clamp((a.pos / BAR.to_f64() * a.pref.zoom).to_f32() - 40.0, 0.0, std.f32.max(wide - lanes.w, 0.0)) }
+    }
+
+    // Corner above the track names.
+    a.ui.panel(5, rect(r.x, r.y, HEAD, RULER))
+    a.ui.card(r)
+    a.ui.fill(rect(r.x, r.y, HEAD, RULER), 0.0, c.panel)
+    a.ui.fill(rect(r.x, r.y + RULER - 1.0, HEAD, 1.0), 0.0, c.line)
+    let add = rect(r.x + 12.0, r.y + 7.0, 126.0, 32.0)
+    if a.ui.button(50, add, "plus", "Add track", false) { popup(1, add, "Instrument\nDrums\nMicrophone\nSound file…") }
+    if a.ui.icon(51, rect(r.x + HEAD - 76.0, r.y + 7.0, 34.0, 32.0), "minus.magnifyingglass", "Zoom out", false, c.text) { a.command(57) }
+    if a.ui.icon(52, rect(r.x + HEAD - 40.0, r.y + 7.0, 34.0, 32.0), "plus.magnifyingglass", "Zoom in", false, c.text) { a.command(56) }
+    if a.ui.icon(54, rect(r.x + HEAD - 148.0, r.y + 7.0, 34.0, 32.0), "point.topleft.down.to.point.bottomright.curvepath", "Volume lines: loudness that changes along the song", a.pref.lines, c.accent) { a.command(64) }
+    if a.ui.icon(53, rect(r.x + HEAD - 112.0, r.y + 7.0, 34.0, 32.0), "arrow.left.and.right", "Show the whole song", false, c.text) { a.command(58) }
+    a.ui.end_panel()
+
+    a.ruler(r, ruler, lanes)
+    a.heads(r, heads)
+    a.lanes(r, lanes)
+    a.meters(heads)
+
+    // The playhead moves by itself; nothing under it is painted again.
+    let x = a.to_x(lanes, std.f64.max(a.pos, 0.0))
+    if x >= lanes.x - 1.0 && x < lanes.x + lanes.w {
+        let p = rect(x - 7.0, r.y + 26.0, 14.0, r.h - 26.0)
+        a.ui.panel(20, p)
+        let ink = if a.recording { c.record } else { c.ink }
+        a.ui.fill(rect(x - 0.75, p.y + 8.0, 1.5, p.h - 8.0), 0.0, ink)
+        a.ui.fill(rect(x - 6.0, p.y, 12.0, 11.0), 3.0, ink)
+        a.ui.triangle(x - 6.0, p.y + 9.0, x + 6.0, p.y + 9.0, x, p.y + 18.0, ink)
+        a.ui.end_panel()
+    }
+}
+
+/// Rolls the lanes until the line can be seen.
+fn App.into_view(mut a: App, lanes: R, wide: f32) {
+    let x = a.to_x(lanes, a.pos)
+    if x >= lanes.x && x < lanes.x + lanes.w - 30.0 { return }
+    a.sx = std.f32.clamp((a.pos / BAR.to_f64() * a.pref.zoom).to_f32() - 40.0, 0.0, std.f32.max(wide - lanes.w, 0.0))
+}
+/// True when the mouse is on the line and not on the edge of a region, which has its own handles.
+fn App.on_line(a: App, r: R) -> bool {
+    let x = a.to_x(r, std.f64.max(a.pos, 0.0))
+    if a.recording || !a.ui.over(r) || std.f32.max(a.ui.mx - x, x - a.ui.mx) > 6.0 { return false }
+    let row = ((a.ui.my - r.y + a.sy) / ROW).to_u64()
+    if row >= a.song.tracks.len() { return true }
+    if a.pref.lines { return false }
+    for g in a.song.tracks[row].regions {
+        for t in [g.at, g.end()] { let e = a.to_x(r, t.to_f64()); if std.f32.max(e - a.ui.mx, a.ui.mx - e) < 14.0 { return false } }
+    }
+    true
+}
+
+fn App.ruler(mut a: App, card: R, r: R, lanes: R) needs { Sh } {
+    let c = a.ui.c
+    // Upper half: the cycle. Lower half: the playhead.
+    let upper = rect(r.x, r.y, r.w, 18.0)
+    if a.ui.over(r) && a.drag == 0 && a.ui.pressed && !a.recording {
+        if a.ui.over(upper) { let _ = a.ui.grab(60, upper); a.begin_drag(D_CYCLE, 0) } else { let _ = a.ui.grab(61, r); a.begin_drag(D_HEAD, 0) }
+    }
+    let t = a.to_ticks(lanes, a.ui.mx)
+    if a.drag == D_HEAD { a.seek(round_to(t, if a.ui.mods & 8 != 0 { 1.0 } else { std.f64.min(a.grid(), 480.0) })) }
+    if a.drag == D_CYCLE {
+        if a.drag_moved || std.f32.max(a.ui.mx - a.drag_x, a.drag_x - a.ui.mx) > 4.0 {
+            let g = std.f64.max(a.grid(), 480.0)
+            let from = round_to(a.to_ticks(lanes, a.drag_x), g)
+            let to = round_to(t, g)
+            if to != from { a.song.cycle = true; a.song.cycle_a = std.f64.min(from, to).to_u32(); a.song.cycle_b = std.f64.max(from, to).to_u32(); a.drag_moved = true; a.send_setup = true }
+        } else if a.ui.released { a.song.cycle = !a.song.cycle; a.drag_moved = true }
+    }
+    if a.drag == 0 && a.on_line(lanes) {
+        a.ui.cursor = 1
+        if a.ui.grab(61, lanes) { a.begin_drag(D_HEAD, 0) }
+    }
+    if a.drag == D_HEAD { a.ui.cursor = 1 }
+    a.ui.panel(6, r)
+    a.ui.card(card)
+    a.ui.fill(r, 0.0, c.panel)
+    let x0 = a.to_x(lanes, a.song.cycle_a.to_f64())
+    let x1 = a.to_x(lanes, a.song.cycle_b.to_f64())
+    // Switched off, the cycle shows only under the mouse.
+    if a.song.cycle || a.ui.over(upper) || a.drag == D_CYCLE { a.ui.fill(rect(x0, r.y + 6.0, x1 - x0, 10.0), 5.0, if a.song.cycle { c.cycle } else { fade(c.dim, 0.22) }) }
+    let z = a.pref.zoom.to_f32()
+    let every: u32 = if z < 18.0 { 8 } else if z < 38.0 { 4 } else if z < 60.0 { 2 } else { 1 }
+    let first = (a.sx / z).to_u32()
+    for b in first..std.num.min(first + (r.w / z).to_u32() + 2, a.song.bars) {
+        let x = a.to_x(lanes, (b * BAR).to_f64())
+        if b % every == 0 {
+            a.ui.fill(rect(x, r.y + 24.0, 1.0, 22.0), 0.0, fade(c.text, 0.35))
+            a.ui.write(rect(x + 6.0, r.y + 24.0, 50.0, 18.0), "${b + 1}", 12.5, MEDIUM + DIGITS, LEFT, c.soft)
+        }
+        if z > 90.0 { for q in 1u32..4u32 { a.ui.fill(rect(x + z * q.to_f32() / 4.0, r.y + 38.0, 1.0, 8.0), 0.0, fade(c.text, 0.25)) } }
+    }
+    a.ui.fill(rect(r.x, r.y + r.h - 1.0, r.w, 1.0), 0.0, c.line)
+    a.ui.end_panel()
+}
+
+fn App.heads(mut a: App, card: R, r: R) needs { Sh } {
+    let c = a.ui.c
+    a.ui.panel(7, r)
+    a.ui.card(card)
+    a.ui.fill(r, 0.0, c.panel)
+    for i in 0..a.song.tracks.len() {
+        let b = rect(r.x, r.y + i.to_f32() * ROW - a.sy, r.w, ROW)
+        if b.y + b.h < r.y || b.y > r.y + r.h { continue }
+        let base = 2000 + a.song.tracks[i].id * 10
+        let t = a.song.tracks[i].clone()
+        let tint = a.tint(i)
+        let on = i == a.track
+        if on { a.ui.fill(b.in_by(6.0, 4.0), 14.0, mix(c.panel, tint, 0.14)) }
+        a.ui.fill(rect(b.x + 16.0, b.y + b.h - 1.0, b.w - 16.0, 1.0), 0.0, c.line)
+        if t.mic { a.ui.fill(rect(b.x + 16.0, b.y + 15.0, 52.0, 52.0), 14.0, fade(tint, 0.25)); a.ui.symbol(rect(b.x + 16.0, b.y + 15.0, 52.0, 52.0), "mic.fill", 24.0, tint) } else { a.picture(rect(b.x + 14.0, b.y + 13.0, 56.0, 56.0), t.inst) }
+        a.ui.write(rect(b.x + 82.0, b.y + 10.0, 120.0, 22.0), t.name, 15.0, SEMI, LEFT, c.text)
+        let mute = rect(b.x + 208.0, b.y + 8.0, 30.0, 26.0)
+        if a.small(base + 1, mute, "M", "Mute ${t.name}", t.muted, 0x0EA5E9FF) { a.keep(); a.song.tracks[i].muted = !t.muted; a.changed() }
+        let solo = rect(b.x + 242.0, b.y + 8.0, 30.0, 26.0)
+        if a.small(base + 2, solo, "S", "Solo ${t.name}: hear only this", t.solo, c.cycle) { a.keep(); a.song.tracks[i].solo = !t.solo; a.changed() }
+        let more = rect(b.x + 276.0, b.y + 8.0, 30.0, 26.0)
+        if a.ui.icon(base + 3, more, "ellipsis", "More for ${t.name}", false, c.text) { a.select_track(i); popup(21, more, "Rename…\nDuplicate\nDelete track") }
+        let v = a.ui.slider(base + 4, rect(b.x + 76.0, b.y + 38.0, 176.0, 34.0), "Volume of ${t.name}", t.vol.to_f32(), 0.8)
+        a.settle(base + 4, v != t.vol.to_f32())
+        if v != t.vol.to_f32() { a.song.tracks[i].vol = v.to_f64() }
+        let p = a.ui.knob(base + 5, b.x + 280.0, b.y + 57.0, 16.0, "Left and right", side(t.pan), (t.pan.to_f32() + 1.0) / 2.0, 0.5, true)
+        let was = (t.pan.to_f32() + 1.0) / 2.0
+        a.settle(base + 5, p != was)
+        if p != was { a.song.tracks[i].pan = (p * 2.0 - 1.0).to_f64() }
+        a.ui.describe(base, BUTTON, rect(b.x + 14.0, b.y + 10.0, 186.0, 24.0), "Track ${i + 1}, ${t.name}", if on { "selected" } else { "" }, on)
+        if a.ui.poke == base || (a.ui.pressed && a.ui.active == 0 && a.ui.over(b)) {
+            if a.ui.pressed && a.ui.clicks == 2 { a.select_track(i); a.command(35) }
+            a.ui.active = base
+            a.select_track(i)
+            a.picked = [x.id for x in a.song.tracks[i].regions]
+            a.marks.clear()
+        }
+        if a.ui.right && a.ui.over(b) { a.select_track(i); popup(21, rect(a.ui.mx, a.ui.my, 0.0, 0.0), "Rename…\nDuplicate\nDelete track") }
+    }
+    let y = r.y + a.song.tracks.len().to_f32() * ROW - a.sy + 14.0
+    if a.song.tracks.len() < MAX_TRACKS && y < r.y + r.h {
+        a.ui.write(rect(r.x + 18.0, y, r.w - 36.0, 20.0), "Add a track, or drop a sound file here.", 13.0, PLAIN, LEFT, c.dim)
+    }
+    a.ui.fill(rect(r.x + r.w - 1.0, r.y, 1.0, r.h), 0.0, c.line)
+    a.ui.end_panel()
+}
+pub fn side(pan: f64) -> str { let v = (pan * 100.0).to_i64(); if v < 0 { "${0 - v}% left" } else if v > 0 { "$v% right" } else { "centre" } }
+
+pub fn App.small(mut a: App, id: u32, r: R, letter: str, label: str, on: bool, tint: u32) -> bool {
+    let c = a.ui.c
+    let hit = a.ui.click(id, r)
+    a.ui.fill(r, r.h / 2.0, if on { tint } else if a.ui.hover(id, r) { mix(c.raised, c.text, 0.12) } else { c.raised })
+    a.ui.write(r, letter, 13.0, BOLD, MIDDLE, if on { 0x101418FF } else { c.soft })
+    a.ui.describe(id, TICK, r, label, "", on)
+    hit
+}
+
+fn App.meters(mut a: App, r: R) {
+    for i in 0..a.song.tracks.len() {
+        let y = r.y + i.to_f32() * ROW - a.sy + 73.0
+        if y < r.y || y + 5.0 > r.y + r.h { continue }
+        let id = a.song.tracks[i].id
+        // What is played by hand shows on the chosen track.
+        let v = if i == a.track { std.f32.max(a.levels[id.to_u64()], a.levels[0]) } else { a.levels[id.to_u64()] }
+        let m = rect(r.x + 82.0, y, 164.0, 4.0)
+        a.ui.panel(100 + id, m)
+        a.meter(m, v, false)
+        a.ui.end_panel()
+    }
+}
+
+fn App.lanes(mut a: App, card: R, r: R) needs { Sh } {
+    let c = a.ui.c
+    let z = a.pref.zoom.to_f32()
+    a.lane_drags(r)
+    a.ui.panel(8, r)
+    a.ui.card(card)
+    a.ui.fill(r, 0.0, mix(c.panel, c.ground, 0.55))
+    let count = a.song.tracks.len()
+    if a.track < count { a.ui.fill(rect(r.x, r.y + a.track.to_f32() * ROW - a.sy, r.w, ROW), 0.0, fade(c.text, 0.05)) }
+    let first = (a.sx / z).to_u32()
+    let every: u32 = if z < 18.0 { 4 } else { 1 }
+    for b in first..std.num.min(first + (r.w / z).to_u32() + 2, a.song.bars + 1) {
+        let x = a.to_x(r, (b * BAR).to_f64())
+        if b % every == 0 { a.ui.fill(rect(x, r.y, 1.0, r.h), 0.0, fade(c.text, if b % 4 == 0 { 0.17 } else { 0.09 })) }
+        if z > 110.0 { for q in 1u32..4u32 { a.ui.fill(rect(x + z * q.to_f32() / 4.0, r.y, 1.0, r.h), 0.0, fade(c.text, 0.045)) } }
+    }
+    let over_region = false
+    for i in 0..count {
+        let y = r.y + i.to_f32() * ROW - a.sy
+        if y + ROW < r.y || y > r.y + r.h { continue }
+        a.ui.fill(rect(r.x, y + ROW - 1.0, r.w, 1.0), 0.0, c.line)
+        let tint = a.tint(i)
+        let dull = a.song.silent(i)
+        for k in 0..a.song.tracks[i].regions.len() {
+            let g = a.song.tracks[i].regions[k].clone()
+            let x0 = a.to_x(r, g.at.to_f64())
+            let x1 = a.to_x(r, g.end().to_f64())
+            if x1 < r.x || x0 > r.x + r.w { continue }
+            if a.region(rect(x0, y + 3.0, x1 - x0, ROW - 7.0), g, i, tint, dull) { over_region = true }
+        }
+        if a.pref.lines { if a.volume_line(r, i, y, tint) { over_region = true } }
+        // The take being recorded grows as it is played.
+        if a.recording && i == a.rec_track && a.pos > a.rec_from {
+            let from = a.rec_from.to_u32() / 480 * 480
+            let x0 = a.to_x(r, from.to_f64())
+            let x1 = a.to_x(r, a.pos)
+            let b = rect(x0, y + 3.0, std.f32.max(x1 - x0, 2.0), ROW - 7.0)
+            a.ui.fill(b, 10.0, fade(c.record, 0.25))
+            a.ui.outline(b, 10.0, 1.0, c.record)
+            if a.rec_mic { a.ui.write(rect(b.x + 8.0, b.y + 3.0, b.w - 16.0, 18.0), "Recording", 12.0, SEMI, LEFT, c.record) }
+            for n in a.taken { a.ui.fill(rect(a.to_x(r, n.at.to_f64()), y + 72.0 - (n.key % 48).to_f32(), std.f32.max(n.dur.to_f32() / BAR.to_f32() * z, 2.0), 2.5), 1.0, c.record) }
+        }
+    }
+    if a.drag == D_BOX && a.drag_id == 1 {
+        let b = box_of(a.drag_x, a.drag_y, a.ui.mx, a.ui.my)
+        a.ui.fill(b, 2.0, fade(c.accent, 0.18))
+        a.ui.outline(b, 2.0, 1.0, c.accent)
+    }
+    if count == 0 { a.ui.write(rect(r.x, r.y + r.h / 2.0 - 20.0, r.w, 24.0), "Choose an instrument on the left to begin.", 16.0, MEDIUM, MIDDLE, c.soft) }
+    let x = r.x + r.w
+    a.ui.fill(rect(x - 1.0, r.y, 1.0, r.h), 0.0, c.line)
+    a.ui.end_panel()
+
+    // Empty space: put the playhead there, choose with a box, or make a region.
+    let row = ((a.ui.my - r.y + a.sy) / ROW).to_u64()
+    if !over_region && a.ui.pressed && a.ui.active == 0 && a.ui.over(r) {
+        a.ui.active = 62
+        if a.ui.mods & 1 == 0 { a.picked.clear() }
+        a.marks.clear()
+        if a.ui.my > r.y && row < count { a.select_track(row) }
+        if a.ui.clicks == 2 && row < count && !a.recording {
+            if a.song.tracks[row].mic { a.tell("This track is for the microphone. Press Record, or drop a sound file on it.") } else { a.new_region(row, a.to_ticks(r, a.ui.mx).to_u32()) }
+        } else { a.begin_drag(D_BOX, 1) }
+    }
+}
+pub fn box_of(x0: f32, y0: f32, x1: f32, y1: f32) -> R { rect(std.f32.min(x0, x1), std.f32.min(y0, y1), std.f32.max(x1 - x0, x0 - x1), std.f32.max(y1 - y0, y0 - y1)) }
+
+/// Draws one region and takes hold of it. Returns true when the mouse is over it.
+fn App.region(mut a: App, b: R, g: Region, i: u64, tint: u32, dull: bool) -> bool needs { Sh } {
+    let c = a.ui.c
+    let on = a.picked.contains(g.id)
+    // The tinted look of Fruit Design: pale ground, strong notes, dark words.
+    let body = mix(tint, c.panel, if dull { 0.9 } else if on { 0.62 } else { 0.76 })
+    let strong = if dull { mix(tint, c.panel, 0.55) } else if a.dark { mix(tint, 0xFFFFFFFF, 0.25) } else { mix(tint, 0x000000FF, 0.12) }
+    a.ui.fill(b.in_by(0.5, 0.0), 10.0, body)
+    let one = b.w / g.loops.to_f32()
+    let clip = a.ui.clip
+    let ink = if dull { c.dim } else { mix(tint, c.text, 0.72) }
+    if b.w > 26.0 { a.ui.write(rect(std.f32.max(b.x, clip.x) + 9.0, b.y + 3.0, std.f32.min(one, b.x + b.w - std.f32.max(b.x, clip.x)) - 12.0, 17.0), g.name, 12.0, SEMI, LEFT, ink) }
+    let inner = rect(b.x, b.y + 21.0, one, b.h - 25.0)
+    for l in 0u32..g.loops {
+        let x = b.x + l.to_f32() * one
+        if x > clip.x + clip.w || x + one < clip.x { continue }
+        let shade = fade(strong, if l == 0 { 1.0 } else { 0.55 })
+        if l > 0 { a.ui.fill(rect(x - 0.5, b.y + 23.0, 1.0, b.h - 29.0), 0.0, fade(ink, 0.35)) }
+        if g.sound() {
+            let k = per_tick(a.song.bpm)
+            let skip = (g.skip.to_f64() * k).to_u32()
+            a.ui.wave(rect(x + 1.0, inner.y, one - 2.0, inner.h), g.first + skip, (g.len.to_f64() * k).to_u32(), 1.6, shade)
+        } else if g.notes.len() > 0 {
+            let lo: u32 = 127
+            let hi: u32 = 0
+            for n in g.notes { lo = std.num.min(lo, n.key); hi = std.num.max(hi, n.key) }
+            let span = std.num.max(hi - lo + 1, 10).to_f32()
+            let thick = std.f32.clamp(inner.h / span, 2.0, 5.0)
+            for n in g.notes {
+                if n.at < g.skip || n.at >= g.skip + g.len { continue }
+                let nx = x + (n.at - g.skip).to_f32() / g.len.to_f32() * one
+                let nw = std.f32.max(std.num.min(n.dur, g.len + g.skip - n.at).to_f32() / g.len.to_f32() * one - 1.0, 1.5)
+                a.ui.fill(rect(nx, inner.y + (hi - n.key).to_f32() / span * (inner.h - thick), nw, thick - 0.6), 1.0, shade)
+            }
+        }
+    }
+    if on { a.ui.outline(b.in_by(0.5, 0.0), 10.0, 2.0, strong) }
+    a.ui.describe(100000 + g.id, BUTTON, b, "Region ${g.name}, bar ${g.at / BAR + 1}, ${std.num.max(g.len * g.loops / BAR, 1)} bars", if on { "selected" } else { "" }, on)
+    if g.sound() && (g.rise > 0 || g.fall > 0) {
+        let px = b.w / (g.len * g.loops).to_f32()
+        if g.rise > 0 { a.ui.line(b.x + 1.0, b.y + b.h - 2.0, b.x + g.rise.to_f32() * px, b.y + 20.0, 1.5, ink) }
+        if g.fall > 0 { a.ui.line(b.x + b.w - g.fall.to_f32() * px, b.y + 20.0, b.x + b.w - 1.0, b.y + b.h - 2.0, 1.5, ink) }
+    }
+    // While the volume lines are open, the mouse is theirs.
+    let over = a.ui.over(b) && !a.pref.lines
+    let poked = a.ui.poke == 100000 + g.id
+    if poked { a.picked = [g.id]; a.edit = g.id; a.select_track(i) }
+    if !over { return false }
+    // Edges: the upper right repeats, the lower right and the left trim.
+    let wide = std.f32.min(9.0, b.w / 4.0)
+    let edge: u32 = if a.ui.mx > b.x + b.w - wide { if a.ui.my < b.y + b.h / 2.0 { D_LOOP } else { D_TRIM_END } } else if a.ui.mx < b.x + wide && a.ui.my > b.y + 19.0 { D_TRIM_START } else { D_REGION }
+    if a.ui.active == 0 && a.ui.cursor == 0 { a.ui.cursor = if edge == D_REGION { 4 } else { 1 } }
+    if a.ui.active == 0 && !a.ui.down && edge != D_REGION { a.ui.tip = if edge == D_LOOP { "Drag to repeat" } else { "Drag to trim" }; a.ui.tip_x = a.ui.mx; a.ui.tip_y = a.ui.my + 20.0 }
+    if a.ui.right {
+        if !on { a.picked = [g.id] }
+        a.edit = g.id
+        a.select_track(i)
+        popup(20, rect(a.ui.mx, a.ui.my, 0.0, 0.0), "Split at the playhead\nDuplicate\n-\nCopy\nPaste\n-\nLine up with the beat\nOctave up\nOctave down\nRename…\nDelete")
+    }
+    if a.ui.pressed && a.ui.active == 0 {
+        a.ui.active = 63
+        a.select_track(i)
+        a.marks.clear()
+        if a.ui.mods & 1 != 0 { if on { a.picked.retain { x => x != g.id } } else { a.picked.push(g.id) } } else if !on { a.picked = [g.id] }
+        if a.edit != g.id { a.edit = g.id; a.look_at_notes() }
+        if a.ui.clicks == 2 { a.pref.bottom = true; a.pref.tab = TAB_EDIT }
+        if !a.recording { a.begin_drag(edge, g.id) }
+    }
+    true
+}
+fn high(top: f32, tall: f32, v: f64) -> f32 { top + tall * (1.0 - v.to_f32() / 1.5) }
+/// The volume line of one track, with points to drag. Returns true when the mouse is busy with it.
+fn App.volume_line(mut a: App, r: R, i: u64, y: f32, tint: u32) -> bool {
+    let c = a.ui.c
+    let top = y + 8.0
+    let tall = ROW - 18.0
+    let row = rect(r.x, y, r.w, ROW - 1.0)
+    let id = a.song.tracks[i].id
+    // Moving a point starts each time from the line as it was.
+    if a.drag == D_DOT && a.dot_track == i {
+        a.back_to_start()
+        let at = round_to(a.to_ticks(r, a.ui.mx), if a.ui.mods & 8 != 0 { 10.0 } else { std.f64.min(a.grid(), 480.0) }).to_u32()
+        let v = ((1.0 - (a.ui.my - top) / tall) * 1.5).to_f64()
+        // The fader's own loudness holds a point that comes near it.
+        if v > 0.95 && v < 1.05 { v = 1.0 }
+        if !a.dot_new { a.song.tracks[i].line = [a.song.tracks[i].line[k] for k in 0..a.song.tracks[i].line.len() if k != a.dot_k] }
+        let _ = a.song.tracks[i].dot(at, v)
+        a.drag_moved = true
+        a.send_setup = true
+    }
+    let ink = if a.dark { mix(tint, 0xFFFFFFFF, 0.4) } else { mix(tint, 0x000000FF, 0.25) }
+    let t = a.song.tracks[i].clone()
+    a.ui.fill(rect(r.x, high(top, tall, 1.0), r.w, 1.0), 0.0, fade(c.text, 0.16))
+    let px = r.x
+    let py = high(top, tall, t.line_at(a.to_ticks(r, r.x).to_u32()))
+    let near: u64 = 9999
+    for k in 0..t.line.len() {
+        let x = a.to_x(r, t.line[k].at.to_f64())
+        let dy = high(top, tall, t.line[k].v)
+        if x >= r.x { a.ui.line(px, py, std.f32.min(x, r.x + r.w), if x > r.x + r.w { py + (dy - py) * (r.x + r.w - px) / (x - px) } else { dy }, 2.5, ink); px = std.f32.min(x, r.x + r.w); py = dy }
+        if x > r.x + r.w { break }
+        if std.f32.max(x - a.ui.mx, a.ui.mx - x) < 10.0 && std.f32.max(dy - a.ui.my, a.ui.my - dy) < 14.0 { near = k }
+    }
+    if px < r.x + r.w { a.ui.line(px, py, r.x + r.w, py, 2.5, ink) }
+    for k in 0..t.line.len() {
+        let x = a.to_x(r, t.line[k].at.to_f64())
+        if x < r.x || x > r.x + r.w { continue }
+        a.ui.fill(rect(x - 6.0, high(top, tall, t.line[k].v) - 6.0, 12.0, 12.0), 6.0, ink)
+        a.ui.fill(rect(x - 3.5, high(top, tall, t.line[k].v) - 3.5, 7.0, 7.0), 3.5, if k == near { ink } else { 0xFFFFFFFF })
+    }
+    if !a.ui.over(row) { return false }
+    if a.ui.cursor == 0 { a.ui.cursor = if near < 9999 { 4 } else { 5 } }
+    let now = if near < 9999 { t.line[near].v } else { t.line_at(a.to_ticks(r, a.ui.mx).to_u32()) }
+    if !a.ui.down || a.drag == D_DOT { a.ui.tip = "${(now * 100.0 + 0.5).to_u32()}% of the fader"; a.ui.tip_x = a.ui.mx; a.ui.tip_y = a.ui.my + 20.0 }
+    if a.ui.pressed && a.ui.active == 0 && a.drag == 0 {
+        a.ui.active = 64
+        if a.ui.clicks == 2 && near < 9999 {
+            a.keep()
+            a.song.tracks[i].line = [t.line[k] for k in 0..t.line.len() if k != near]
+            a.changed()
+        } else { a.dot_new = near == 9999; a.dot_k = near; a.dot_track = i; a.begin_drag(D_DOT, id); a.drag_moved = a.dot_new }
+    }
+    true
+}
+fn App.lane_drags(mut a: App, r: R) {
+    if a.drag == 0 || a.drag == D_CONTROL || a.drag == D_DOT { return }
+    if a.drag == D_BOX && a.drag_id == 1 {
+        let b = box_of(a.drag_x, a.drag_y, a.ui.mx, a.ui.my)
+        if b.w < 3.0 && b.h < 3.0 { return }
+        a.picked.clear()
+        for i in 0..a.song.tracks.len() {
+            let y = r.y + i.to_f32() * ROW - a.sy
+            if y + ROW < b.y || y > b.y + b.h { continue }
+            for g in a.song.tracks[i].regions { if a.to_x(r, g.end().to_f64()) > b.x && a.to_x(r, g.at.to_f64()) < b.x + b.w { a.picked.push(g.id) } }
+        }
+        return
+    }
+    if a.drag != D_REGION && a.drag != D_LOOP && a.drag != D_TRIM_END && a.drag != D_TRIM_START { return }
+    let dx = a.ui.mx - a.drag_x
+    let dy = a.ui.my - a.drag_y
+    // A small shake of the hand is not a move.
+    if !a.drag_moved && std.f32.max(dx, 0.0 - dx) < 4.0 && std.f32.max(dy, 0.0 - dy) < 8.0 { return }
+    a.back_to_start()
+    let id = a.drag_id
+    let .Some(p) = a.song.find(id) else { return }
+    let g = a.song.tracks[p.0].regions[p.1].clone()
+    let grid = a.grid()
+    let by = dx.to_f64() / a.pref.zoom * BAR.to_f64()
+    a.drag_moved = true
+    if a.drag == D_REGION {
+        let to = round_to(g.at.to_f64() + by, grid) - g.at.to_f64()
+        // Keep an uneven start uneven unless it is really moved.
+        let step = if std.f32.max(dx, 0.0 - dx) < 4.0 { 0.0 } else { to }
+        let rows = std.f32.floor((a.drag_y - r.y + a.sy + dy) / ROW).to_i64() - p.0.to_i64()
+        if step == 0.0 && rows == 0 { return }
+        a.song.move_regions(a.picked, step.to_i64(), rows)
+    } else if a.drag == D_LOOP { a.song.repeat(id, std.f64.max(g.end().to_f64() + by, 0.0).to_u32())
+    } else if a.drag == D_TRIM_END { a.song.trim_end(id, std.f64.max(round_to(g.end().to_f64() + by, grid), 0.0).to_u32())
+    } else { a.song.trim_start(id, std.f64.max(round_to(g.at.to_f64() + by, grid), 0.0).to_u32()) }
+}
+
+// ---- Above everything -------------------------------------------------------------
+
+fn App.on_top(mut a: App) needs { Sh } {
+    let c = a.ui.c
+    let blocked = a.ui.blocked
+    if a.export.len() > 0 { a.sheet("Saving the song as sound", 440.0, 150.0); let r = rect((a.ui.w - 380.0) / 2.0, a.ui.h / 2.0 + 14.0, 380.0, 10.0); a.ui.fill(r, 5.0, mix(c.field, c.text, 0.15)); a.ui.fill(rect(r.x, r.y, r.w * std.f32.max(a.export_at, 0.03), r.h), 5.0, c.accent); a.ui.end_panel() }
+    else if a.help { a.shortcuts() } else if a.sheet > 0 { a.sheets() }
+    a.ui.blocked = blocked
+    a.guide_note()
+    if a.toast.len() > 0 {
+        let w = std.f32.min(a.toast.len().to_f32() * 9.0 + 64.0, a.ui.w - 80.0)
+        let r = rect((a.ui.w - w) / 2.0, if a.sheet > 0 { a.ui.h - 60.0 } else { a.ui.h - a.lower_height() - 66.0 }, w, 44.0)
+        a.ui.panel(950, r)
+        a.ui.fill(r, 22.0, c.text)
+        a.ui.write(r.in_by(20.0, 0.0), a.toast.clone(), 14.5, SEMI, MIDDLE, c.ground)
+        a.ui.end_panel()
+    }
+    if a.ui.tip.len() > 0 && !blocked {
+        let t = a.ui.tip.clone()
+        let w = Sh_width(t) + 22.0
+        let y = if a.ui.tip_y + 30.0 > a.ui.h { a.ui.tip_y - 74.0 } else { a.ui.tip_y }
+        let r = rect(std.f32.clamp(a.ui.tip_x - w / 2.0, 6.0, std.f32.max(a.ui.w - w - 6.0, 6.0)), y, w, 28.0)
+        a.ui.panel(960, r)
+        a.ui.fill(r, 8.0, c.text)
+        a.ui.write(r, t, 13.0, MEDIUM, MIDDLE, c.ground)
+        a.ui.end_panel()
+    }
+}
+/// Good enough for a hint, without asking the font.
+fn Sh_width(s: str) -> f32 { s.len().to_f32() * 7.1 }
+
+fn App.sheet(mut a: App, title: str, w: f32, h: f32) {
+    let c = a.ui.c
+    a.ui.panel(900, rect(0.0, 0.0, a.ui.w, a.ui.h))
+    a.ui.fill(rect(0.0, 0.0, a.ui.w, a.ui.h), 0.0, if a.dark { 0x00000088 } else { 0x18183044 })
+    let r = rect((a.ui.w - w) / 2.0, (a.ui.h - h) / 2.0, w, h)
+    a.ui.shadow(r, 30.0, 40.0, 0x18183055)
+    a.ui.fill(r, 30.0, c.panel)
+    a.ui.outline(r, 30.0, 1.0, c.line)
+    a.ui.write(rect(r.x + 30.0, r.y + 22.0, w - 90.0, 32.0), title, 21.0, BOLD, LEFT, c.text)
+}
+fn App.shortcuts(mut a: App) {
+    let rows: [[str; 2]; 16] = [
+        ["A S D F G H J K L ; ’", "White keys from C. Drums: A kick, S snare, T hi-hat."], ["W E   T Y U   O P", "Black keys. In Easy scale, Q to P play an octave higher."], ["Z  X", "Octave down and up."]
+        ["C  V", "Softer and louder. Shift plays louder, while held."], ["1  2", "Bend down and up. In Easy scale, 1 to 7 are chords."], ["3 to 8", "Vibrato, from off to strong."], ["Tab", "Sustain, while held."]
+        ["Space", "Play and stop."], ["Return", "Go to the start."], ["R  or  \\", "Record and stop."], ["Left, Right  or  ,  .", "A bar back and on."], ["Up, Down", "The track above or below."]
+        ["Command L, Command K", "Cycle, metronome."], ["Command T, Command D", "Split at the playhead, duplicate."]
+        ["Command and scroll, or pinch", "Zoom the timeline."], ["Command while dragging", "Move freely, off the grid."]]
+    let c = a.ui.c
+    a.sheet("Keyboard shortcuts", 720.0, 620.0)
+    let x = (a.ui.w - 720.0) / 2.0
+    let y = (a.ui.h - 620.0) / 2.0
+    a.ui.blocked = false
+    let close = rect(x + 720.0 - 58.0, y + 18.0, 40.0, 40.0)
+    if a.ui.icon(70, close, "xmark", "Close", false, c.text) { a.help = false }
+    for i in 0..rows.len() {
+        let ry = y + 74.0 + i.to_f32() * 33.0
+        if i % 2 == 0 { a.ui.fill(rect(x + 20.0, ry, 680.0, 33.0), 10.0, c.field) }
+        a.ui.write(rect(x + 32.0, ry, 250.0, 33.0), rows[i][0], 14.5, SEMI, LEFT, c.text)
+        a.ui.write(rect(x + 292.0, ry, 400.0, 33.0), rows[i][1], 14.5, PLAIN, LEFT, c.soft)
+        a.ui.describe(71 + i.to_u32(), WORDS, rect(x + 32.0, ry, 660.0, 33.0), "${rows[i][0]}: ${rows[i][1]}", "", false)
+    }
+    if a.ui.pressed && a.ui.active == 0 && !rect(x, y, 720.0, 620.0).has(a.ui.mx, a.ui.my) { a.help = false; a.ui.active = 9 }
+    a.ui.end_panel()
+}

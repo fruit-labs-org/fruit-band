@@ -1,0 +1,643 @@
+namespace swara
+
+pub const VOICES: u64 = 96
+/// 0 live, 1 to 8 and 12 to 19 the song, 9 the beat grid, 10 the click, 11 previews.
+pub const TRACKS: u64 = 20
+pub const NOTES: u64 = 20000
+pub const CLIPS: u64 = 128
+/// Ticks in a quarter note.
+pub const BEAT: f64 = 480.0
+pub const LIVE: u32 = 0
+pub const DRUMS: u32 = 9
+pub const CLICK: u32 = 10
+
+pub const FRESH: u32 = 256
+pub const OPEN: u32 = 512
+
+@repr(C) @derive(Copy)
+pub struct Track { inst: u32, muted: u32, vol: f32, pan: f32 }
+
+/// `key` is note + track * 256. `vel` is 1..127 plus the FRESH and OPEN marks.
+@repr(C) @derive(Copy)
+pub struct Note { at: u32, dur: u32, key: u32, vel: u32 }
+
+/// A piece of a microphone recording: `len` samples of the shared pool, starting at `first`.
+@repr(C) @derive(Copy)
+pub struct Clip { at: f64, first: u32, len: u32, track: u32, gain: f32, next: f64, rise: f32, fall: f32 }
+
+@repr(C)
+pub struct Engine {
+    voices: [Voice; 96]
+    tracks: [Track; 20]
+    sends: [f32; 20]
+    levels: [f32; 20]
+    top_l: f32
+    top_r: f32
+    clips: [Clip; 128]
+    clip_count: u32
+    /// While 1, playing repeats from `cycle_a` to `cycle_b`.
+    cycle: u32
+    cycle_a: f64
+    cycle_b: f64
+    /// Before this point only the count-in sounds.
+    start: f64
+    notes: [Note; 20000]
+    steps: [u32; 128]
+    count: u32
+    /// Changes whenever the notes change, so the page knows to redraw.
+    version: u32
+    order: u32
+    playing: u32
+    recording: u32
+    armed: u32
+    looping: u32
+    metro: u32
+    beat_on: u32
+    snap: u32
+    pedal: u32
+    bpm: f32
+    swing: f32
+    room: f32
+    volume: f32
+    bend: f32
+    bend_to: f32
+    /// Vibrato on what is played by hand: how deep, how deep it should be, and where in its swing.
+    mod: f32
+    mod_to: f32
+    mod_at: f32
+    peak: f32
+    late: f32
+    pos: f64
+    length: f64
+    hall: Hall
+    mono: [f32; 32]
+    side: [f32; 32]
+    left: [f32; 32]
+    right: [f32; 32]
+    send: [f32; 32]
+    wet_l: [f32; 32]
+    wet_r: [f32; 32]
+    /// A sound being designed: while `trying` is 1, track 11 plays it.
+    trial: Patch
+    trying: u32
+    /// What each track plays before its effects, left and right one after the other.
+    bus: [f32; 1280]
+    /// Loudest sample of each bus, the reverb share of its sound, and what the curves ask for.
+    full: [f32; 20]
+    share: [f32; 20]
+    ride: [f32; 20]
+    lean: [f32; 20]
+    strips: [Strip; 20]
+    points: [Point; 512]
+    point_count: u32
+    echo: Echo
+    late_send: [f32; 32]
+    master: Master
+    zones: [Zone; 2048]
+    zone_at: [u32; 72]
+    zone_n: [u32; 72]
+}
+
+@export("sw_size")
+pub fn sw_size() -> u32 { std.mem.size_of<Engine>().to_u32() }
+
+/// Expects zeroed memory.
+@export("sw_init")
+pub fn sw_init(mut e: Engine) {
+    for i in 0..TRACKS { e.tracks[i] = Track { inst: 0, muted: 0, vol: 1.0, pan: 0.0 }; e.sends[i] = 1.0; e.ride[i] = 1.0 }
+    e.tracks[DRUMS.to_u64()].inst = FIRST_KIT
+    e.tracks[CLICK.to_u64()].inst = FIRST_KIT + 1
+    for i in 0..VOICES { e.voices[i].seed = (i * 7919 + 17).to_u32() }
+    e.bpm = 100.0
+    e.room = 0.5
+    e.volume = 0.8
+    e.bend = 1.0
+    e.bend_to = 1.0
+    e.mod = 0.0
+    e.mod_to = 0.0
+    e.mod_at = 0.0
+    e.master.held = 1.0
+    e.master.room = 1.0
+    for i in 0..96 { e.master.need[i] = 1.0; e.master.ease[i] = 1.0 }
+    e.echo.beats = 0.75
+    e.echo.again = 0.35
+    for i in 0..TRACKS { e.strips[i].door = 1.0; e.strips[i].set(MID_HZ, 1000.0) }
+    e.looping = 1
+    e.length = BEAT * 16.0
+    e.snap = 120
+}
+
+fn Engine.free_voice(mut e: Engine) -> u64 {
+    let best: u64 = 0
+    let score: f32 = 1.0e9
+    for i in 0..VOICES {
+        if e.voices[i].on == 0 { return i }
+        // Take the oldest note that has been let go, then the oldest of all.
+        let age = (e.order - e.voices[i].order).to_f32()
+        let s = (if e.voices[i].stage == 1 { 0.0 } else { 100000.0 }) - age
+        if s < score { score = s; best = i }
+    }
+    best
+}
+
+fn Engine.strike(mut e: Engine, track: u32, note: u32, vel: f32, left: i32) {
+    let p = if e.trying == 1 && track == 11 { e.trial } else { patch(e.tracks[track.to_u64()].inst) }
+    let h = hit(p.set, note % PADS)
+    let key = if p.kind == DRUM { note % PADS } else { note }
+    for i in 0..VOICES {
+        if e.voices[i].on == 1 && e.voices[i].track == track {
+            let same = e.voices[i].note == key && p.kind != DRUM
+            let choke = p.kind == DRUM && h.group > 0 && e.voices[i].h.group == h.group
+            if same || choke {
+                e.voices[i].stage = 1
+                e.voices[i].held = 0
+                if same { e.voices[i].p.rel = std.f32.min(e.voices[i].p.rel, 0.12) }
+            }
+        }
+    }
+    let k = e.free_voice()
+    e.order += 1
+    e.voices[k].order = e.order
+    e.voices[k].track = track
+    e.voices[k].left = left
+    e.voices[k].h = h
+    e.voices[k].begin(p, key, vel)
+    e.voices[k].tape = 0
+    if e.trying == 1 && track == 11 { return }
+    let z = e.find_zone(e.tracks[track.to_u64()].inst, key, vel)
+    if z > 0 {
+        e.voices[k].tape = z
+        e.voices[k].begin_tape(e.zones[(z - 1).to_u64()])
+    }
+}
+
+fn Voice.let_go(mut v: Voice) {
+    v.held = 0
+    v.pedal = 0
+    if v.p.kind != DRUM { v.stage = 1 }
+}
+
+/// For tools/match.mjs: tries a sound without building it into the table.
+@export("sw_trial")
+pub fn sw_trial(mut e: Engine, mut p: Patch) { e.trial = p; e.trying = 1 }
+
+// ---- Playing by hand --------------------------------------------------------------
+
+@export("sw_on")
+pub fn sw_on(mut e: Engine, track: u32, note: u32, vel: f32) {
+    if track >= TRACKS.to_u32() || note > 127 { return }
+    e.strike(track, note, vel, -1)
+    if track == LIVE && e.recording == 1 { e.capture(note, vel) }
+}
+
+@export("sw_off")
+pub fn sw_off(mut e: Engine, track: u32, note: u32) {
+    for i in 0..VOICES {
+        if e.voices[i].on == 1 && e.voices[i].track == track && e.voices[i].note == note && e.voices[i].held == 1 && e.voices[i].left < 0 {
+            if track == LIVE && e.pedal == 1 { e.voices[i].pedal = 1 } else { e.voices[i].let_go() }
+        }
+    }
+    if track == LIVE && e.pedal == 0 { e.close(note) }
+}
+
+@export("sw_pedal")
+pub fn sw_pedal(mut e: Engine, down: u32) {
+    e.pedal = down
+    if down == 1 { return }
+    for i in 0..VOICES {
+        if e.voices[i].on == 1 && e.voices[i].pedal == 1 {
+            let n = e.voices[i].note
+            e.voices[i].let_go()
+            e.close(n)
+        }
+    }
+}
+
+@export("sw_bend")
+pub fn sw_bend(mut e: Engine, semitones: f32) { e.bend_to = std.f32.exp2(semitones / 12.0) }
+
+@export("sw_quiet")
+pub fn sw_quiet(mut e: Engine) {
+    for i in 0..VOICES {
+        if e.voices[i].on == 1 { e.voices[i].p.rel = 0.05; e.voices[i].held = 0; e.voices[i].stage = 1 }
+    }
+    e.pedal = 0
+}
+
+// ---- Recording --------------------------------------------------------------------
+
+fn Engine.capture(mut e: Engine, note: u32, vel: f32) {
+    if e.count.to_u64() >= NOTES { return }
+    // What the player heard left the engine `late` seconds ago.
+    let at = e.pos - e.late.to_f64() * e.bpm.to_f64() / 60.0 * BEAT
+    if at < e.start - 160.0 { return }
+    if e.snap > 0 {
+        let g = e.snap.to_f64()
+        at = std.f64.floor(at / g + 0.5) * g
+    }
+    if at < e.start { at = e.start }
+    if at >= e.last() { at = at - e.span() }
+    let v = std.f32.clamp(vel * 127.0, 1.0, 127.0).to_u32()
+    e.notes[e.count.to_u64()] = Note { at: at.to_u32(), dur: 0, key: note + e.armed * 256, vel: v + FRESH + OPEN }
+    e.count += 1
+    e.version += 1
+}
+
+fn Engine.finish(mut e: Engine, i: u64, end: f64) {
+    let start = e.notes[i].at.to_f64()
+    let d = end - start
+    if d < 0.0 { d += e.span() }
+    if start + d > e.last() { d = std.f64.max(e.last() - start, 1.0) }
+    let least: f64 = if e.snap > 0 { e.snap.to_f64() * 0.9 } else { 40.0 }
+    e.notes[i].dur = std.f64.max(d, least).to_u32()
+    e.notes[i].vel -= OPEN
+    e.version += 1
+}
+
+fn Engine.close(mut e: Engine, note: u32) {
+    for i in 0..e.count.to_u64() {
+        if e.notes[i].vel >= OPEN && e.notes[i].key % 256 == note { e.finish(i, e.pos) }
+    }
+}
+
+fn Engine.close_all(mut e: Engine, end: f64) {
+    for i in 0..e.count.to_u64() {
+        if e.notes[i].vel >= OPEN { e.finish(i, end) }
+        if e.notes[i].vel >= FRESH { e.notes[i].vel -= FRESH }
+    }
+}
+
+/// Where playing turns back, and how far back it goes.
+fn Engine.cycling(e: Engine) -> bool { e.cycle == 1 && e.cycle_b > e.cycle_a + 1.0 && e.pos < e.cycle_b }
+fn Engine.last(e: Engine) -> f64 { if e.cycling() { std.f64.min(e.cycle_b, e.length) } else { e.length } }
+fn Engine.span(e: Engine) -> f64 { if e.cycling() { e.last() - e.cycle_a } else { e.length } }
+
+// ---- Transport --------------------------------------------------------------------
+
+@export("sw_play")
+pub fn sw_play(mut e: Engine, on: u32, record: u32, armed: u32, count_in: u32) {
+    if on == 1 {
+        e.armed = armed
+        if e.recording == 1 && record == 0 { e.close_all(e.pos) }
+        e.recording = record
+        if e.playing == 0 {
+            e.start = if count_in == 2 { e.pos } else { 0.0 }
+            if count_in == 1 { e.pos = 0.0 - BEAT * 4.0 }
+            if count_in == 2 { e.pos = e.pos - BEAT * 4.0 }
+        }
+        e.playing = 1
+    } else {
+        e.close_all(e.pos)
+        e.playing = 0
+        e.recording = 0
+        if e.pos < e.start { e.pos = e.start }
+        e.start = 0.0
+        for i in 0..VOICES { if e.voices[i].on == 1 && e.voices[i].track != LIVE { e.voices[i].let_go() } }
+    }
+}
+
+@export("sw_seek")
+pub fn sw_seek(mut e: Engine, ticks: f32) {
+    e.close_all(e.pos)
+    e.start = 0.0
+    e.pos = std.f64.clamp(ticks.to_f64(), 0.0, e.length - 1.0)
+}
+
+@export("sw_song")
+pub fn sw_song(mut e: Engine, bpm: f32, bars: u32, looping: u32, metro: u32, snap: u32, swing: f32) {
+    e.bpm = std.f32.clamp(bpm, 30.0, 260.0)
+    e.length = std.num.max(bars, 1).to_f64() * BEAT * 4.0
+    e.looping = looping
+    e.metro = metro
+    e.snap = snap
+    e.swing = std.f32.clamp(swing, 0.0, 0.6)
+    if e.pos >= e.length { e.pos = 0.0 }
+}
+
+@export("sw_sound")
+pub fn sw_sound(mut e: Engine, volume: f32, room: f32, late: f32) {
+    e.volume = std.f32.clamp(volume, 0.0, 1.0)
+    e.room = std.f32.clamp(room, 0.0, 1.0)
+    e.late = std.f32.clamp(late, 0.0, 0.5)
+}
+
+@export("sw_track")
+pub fn sw_track(mut e: Engine, i: u32, inst: u32, vol: f32, muted: u32, pan: f32) {
+    if i.to_u64() >= TRACKS || inst >= INSTRUMENTS { return }
+    let k = i.to_u64()
+    if e.tracks[k].inst != inst {
+        for v in 0..VOICES { if e.voices[v].on == 1 && e.voices[v].track == i { e.voices[v].let_go() } }
+    }
+    e.tracks[k] = Track { inst: inst, muted: muted, vol: std.f32.clamp(vol, 0.0, 1.5), pan: std.f32.clamp(pan, -1.0, 1.0) }
+}
+
+/// How much of a track goes to the room, 1 being the instrument's own amount.
+@export("sw_send")
+pub fn sw_send(mut e: Engine, i: u32, amount: f32) {
+    if i.to_u64() < TRACKS { e.sends[i.to_u64()] = std.f32.clamp(amount, 0.0, 4.0) }
+}
+
+@export("sw_cycle")
+pub fn sw_cycle(mut e: Engine, on: u32, a: f32, b: f32) {
+    e.cycle = on
+    e.cycle_a = std.f64.max(a.to_f64(), 0.0)
+    e.cycle_b = b.to_f64()
+}
+
+/// Four numbers a clip: start in ticks, first sample, length in samples, track.
+@export("sw_clips")
+pub fn sw_clips(mut e: Engine, data: [u32]) {
+    let n = std.num.min(data.len() / 4, CLIPS)
+    for i in 0..n {
+        e.clips[i] = Clip { at: data[i * 4].to_f64(), first: data[i * 4 + 1], len: data[i * 4 + 2], track: data[i * 4 + 3], gain: 1.0, next: -1.0e9, rise: 0.0, fall: 0.0 }
+    }
+    e.clip_count = n.to_u32()
+}
+
+/// Eight numbers a clip: start in ticks, first sample, length, track, fade in, fade out (samples), loudness in thousandths, nothing.
+@export("sw_pieces")
+pub fn sw_pieces(mut e: Engine, data: [u32]) {
+    let n = std.num.min(data.len() / 8, CLIPS)
+    for i in 0..n {
+        let k = i * 8
+        e.clips[i] = Clip { at: data[k].to_f64(), first: data[k + 1], len: data[k + 2], track: std.num.min(data[k + 3], 19), gain: data[k + 6].to_f32() / 1000.0, next: -1.0e9, rise: data[k + 4].to_f32(), fall: data[k + 5].to_f32() }
+    }
+    e.clip_count = n.to_u32()
+}
+
+/// Loudest moment since the last call: one number a track, then left and right.
+@export("sw_levels")
+pub fn sw_levels(mut e: Engine, mut out: [f32]) {
+    for i in 0..std.num.min(out.len(), TRACKS) { out[i] = e.levels[i]; e.levels[i] = 0.0 }
+    if out.len() >= TRACKS + 2 { out[TRACKS] = e.top_l; out[TRACKS + 1] = e.top_r }
+    e.top_l = 0.0
+    e.top_r = 0.0
+}
+
+/// One door for every small command, so another thread can queue them.
+@export("sw_do")
+pub fn sw_do(mut e: Engine, op: u32, a: u32, b: u32, c: u32, d: u32, x: f32, y: f32, z: f32) {
+    match op {
+        1 => sw_on(mut e, a, b, x)
+        2 => sw_off(mut e, a, b)
+        3 => sw_pedal(mut e, a)
+        4 => sw_bend(mut e, x)
+        5 => sw_quiet(mut e)
+        6 => sw_play(mut e, a, b, c, d)
+        7 => sw_seek(mut e, x)
+        8 => sw_song(mut e, x, a, b, c, d, y)
+        9 => sw_sound(mut e, x, y, z)
+        10 => sw_track(mut e, a, b, x, c, y)
+        11 => sw_send(mut e, a, x)
+        12 => sw_cycle(mut e, a, x, y)
+        13 => if a.to_u64() < TRACKS { e.strips[a.to_u64()].set(b, x) }
+        14 => { e.echo.beats = std.f32.clamp(x, 0.0625, 4.0); e.echo.again = std.f32.clamp(y, 0.0, 0.9) }
+        15 => { e.master.push = std.f32.clamp(x, -12.0, 18.0) }
+        16 => sw_loudness_reset(mut e)
+        17 => { e.mod_to = std.f32.clamp(x, 0.0, 1.0) }
+        _ => ()
+    }
+}
+
+/// The beat grid: 8 rows of 16 steps. `pads[row]` says which drum a row plays.
+@export("sw_beat")
+pub fn sw_beat(mut e: Engine, on: u32, cells: [u32]) {
+    e.beat_on = on
+    for i in 0..std.num.min(cells.len(), 128) { e.steps[i] = cells[i] }
+}
+
+@export("sw_write_notes")
+pub fn sw_write_notes(mut e: Engine, data: [u32]) {
+    let n = std.num.min(data.len() / 4, NOTES)
+    for i in 0..n {
+        e.notes[i] = Note { at: data[i * 4], dur: data[i * 4 + 1], key: data[i * 4 + 2], vel: data[i * 4 + 3] % 256 }
+    }
+    e.count = n.to_u32()
+    e.version += 1
+}
+
+@export("sw_read_notes")
+pub fn sw_read_notes(e: Engine, mut data: [u32]) -> u32 {
+    let n = std.num.min(data.len() / 4, e.count.to_u64())
+    for i in 0..n {
+        data[i * 4] = e.notes[i].at
+        data[i * 4 + 1] = e.notes[i].dur
+        data[i * 4 + 2] = e.notes[i].key
+        data[i * 4 + 3] = e.notes[i].vel
+    }
+    n.to_u32()
+}
+
+/// Position, playing, recording, version, note count, loudness, sounding notes, length.
+@export("sw_status")
+pub fn sw_status(mut e: Engine, mut out: [f32]) {
+    let on: u32 = 0
+    for i in 0..VOICES { on += e.voices[i].on }
+    out[0] = e.pos.to_f32()
+    out[1] = e.playing.to_f32()
+    out[2] = e.recording.to_f32()
+    out[3] = e.version.to_f32()
+    out[4] = e.count.to_f32()
+    out[5] = e.peak
+    out[6] = on.to_f32()
+    out[7] = e.length.to_f32()
+    e.peak = 0.0
+}
+
+fn Engine.sound_range(mut e: Engine, a: f64, b: f64) {
+    let per_tick = SR.to_f64() * 60.0 / (e.bpm.to_f64() * BEAT)
+    for i in 0..e.count.to_u64() {
+        let n = e.notes[i]
+        let at = n.at.to_f64()
+        if at >= a && at < b && n.vel < FRESH {
+            let t = n.key / 256
+            if t.to_u64() < TRACKS && e.tracks[t.to_u64()].muted == 0 {
+                let hold = std.f64.min(n.dur.to_f64() * per_tick, 2.0e9)
+                e.strike(t, n.key % 256, n.vel.to_f32() / 127.0, hold.to_i32())
+            }
+        }
+    }
+    if e.beat_on == 1 && e.tracks[DRUMS.to_u64()].muted == 0 {
+        let first = std.f64.floor(a / 120.0).to_u64()
+        for s in first..first + 3 {
+            let late: f64 = if s % 2 == 1 { e.swing.to_f64() * 120.0 } else { 0.0 }
+            let at = s.to_f64() * 120.0 + late
+            if at >= a && at < b {
+                for row in 0..8 {
+                    // A cell is loudness (0..127) plus the drum pad times 256.
+                    let cell = e.steps[row * 16 + s % 16]
+                    if cell % 256 > 0 { e.strike(DRUMS, cell / 256, (cell % 256).to_f32() / 127.0, -1) }
+                }
+            }
+        }
+    }
+}
+
+fn Engine.advance(mut e: Engine) {
+    if e.playing == 0 { return }
+    let a = e.pos
+    let b = a + STEP.to_f64() * e.bpm.to_f64() * BEAT / (60.0 * SR.to_f64())
+    if e.metro == 1 || a < e.start {
+        let k = std.f64.ceil(a / BEAT)
+        if k * BEAT < b && k * BEAT < e.length {
+            let bar = k - 4.0 * std.f64.floor(k / 4.0)
+            e.strike(CLICK, 9, if bar < 0.5 { 0.95 } else { 0.55 }, -1)
+        }
+    }
+    let end = e.last()
+    let cycling = e.cycling()
+    let back = e.span()
+    if b > e.start {
+        e.sound_range(std.f64.max(a, e.start), std.f64.min(b, end))
+        e.start = 0.0
+    }
+    if b >= end {
+        e.close_all(end)
+        if e.looping == 1 || cycling {
+            b -= back
+            e.sound_range(end - back, b)
+        } else {
+            e.playing = 0
+            e.recording = 0
+            b = 0.0
+        }
+    }
+    e.pos = b
+}
+
+/// Microphone recordings, read from the pool straight into the mix.
+fn Engine.play_clips(mut e: Engine, from: f64, pool: [f32]) {
+    let per_tick = SR.to_f64() * 60.0 / (e.bpm.to_f64() * BEAT)
+    for c in 0..e.clip_count.to_u64() {
+        let k = e.clips[c]
+        let len = k.len.to_f64()
+        let want = (from - k.at) * per_tick
+        if want <= -32.0 || want >= len { continue }
+        // Follow the samples, not the clock, unless the song jumped.
+        let at = if std.f64.max(want - k.next, k.next - want) > 64.0 { std.f64.floor(want) } else { k.next }
+        e.clips[c].next = at + STEP.to_f64()
+        let t = e.tracks[k.track.to_u64()]
+        if t.muted == 1 { continue }
+        let tr = k.track.to_u64()
+        // A recorded voice brings its own room, so it starts with a little reverb only.
+        e.share[tr] = std.f32.max((e.sends[tr] - 1.0) * 4.0, 0.0)
+        e.full[tr] = 1.0
+        for i in 0..STEP {
+            let j = at + i.to_f64()
+            if j < 0.0 || j >= len { continue }
+            let n = k.first.to_u64() + j.to_u64()
+            if n >= pool.len() { continue }
+            // Two milliseconds of fade at each end, so cuts do not click.
+            let edge = std.f32.min(std.f32.min(j.to_f32() / std.f32.max(k.rise, 96.0), (len - j).to_f32() / std.f32.max(k.fall, 96.0)), 1.0)
+            let v = pool[n] * edge * k.gain
+            e.bus[tr * 64 + i] += v
+            e.bus[tr * 64 + 32 + i] += v
+        }
+    }
+}
+
+fn Engine.step(mut e: Engine, pool: [f32], pcm: [i16]) {
+    let from = e.pos
+    let ran = e.playing == 1 && from >= e.start
+    e.advance()
+    e.bend += (e.bend_to - e.bend) * 0.035
+    e.mod += (e.mod_to - e.mod) * 0.02
+    e.mod_at += 5.6 * STEP.to_f32() / SR
+    if e.mod_at >= 1.0 { e.mod_at -= 1.0 }
+    let live_bend = if e.mod > 0.0005 { e.bend * std.f32.exp2(std.f32.sin(e.mod_at * 6.2831853) * e.mod * 0.5 / 12.0) } else { e.bend }
+    for i in 0..STEP { e.left[i] = 0.0; e.right[i] = 0.0; e.send[i] = 0.0; e.wet_l[i] = 0.0; e.wet_r[i] = 0.0; e.late_send[i] = 0.0 }
+    for k in 0..VOICES {
+        if e.voices[k].on == 0 { continue }
+        if e.voices[k].left >= 0 && e.voices[k].held == 1 {
+            e.voices[k].left -= 32
+            if e.voices[k].left < 0 { e.voices[k].left = 0; e.voices[k].let_go() }
+        }
+        for i in 0..STEP { e.mono[i] = 0.0; e.side[i] = 0.0 }
+        let tr = e.voices[k].track.to_u64()
+        let t = e.tracks[tr]
+        let bend: f32 = if e.voices[k].track == LIVE { live_bend } else { 1.0 }
+        if e.voices[k].tape > 0 { e.voices[k].run_tape(mut e.mono, mut e.side, bend, pcm) } else { e.voices[k].run(mut e.mono, mut e.side, bend) }
+        let g = if e.voices[k].tape > 0 { 1.0 } else { loudness(t.inst) }
+        let pan = e.voices[k].pan
+        let gl = g * std.f32.min(1.0 - pan, 1.0)
+        let gr = g * std.f32.min(1.0 + pan, 1.0)
+        for i in 0..STEP {
+            e.bus[tr * 64 + i] += (e.mono[i] + e.side[i]) * gl
+            e.bus[tr * 64 + 32 + i] += (e.mono[i] - e.side[i]) * gr
+        }
+        e.full[tr] = 1.0
+        e.share[tr] = e.voices[k].p.send * e.sends[tr]
+    }
+    if ran { e.play_clips(from, pool) }
+    if e.point_count > 0 && ran { e.follow_curves() }
+    for tr in 0..TRACKS { e.mix_track(tr) }
+    for i in 0..STEP { e.send[i] *= 0.045 }
+    e.hall.run(e.send, mut e.wet_l, mut e.wet_r, e.room)
+    let wet = 0.3 + 1.9 * e.room
+    for i in 0..STEP { e.left[i] += e.wet_l[i] * wet; e.right[i] += e.wet_r[i] * wet }
+    e.echo.run(e.late_send, mut e.left, mut e.right, e.bpm)
+    for i in 0..STEP {
+        e.left[i] *= e.volume
+        e.right[i] *= e.volume
+        e.peak = std.f32.max(e.peak, std.f32.min(std.f32.max(size_of_wave(e.left[i]), size_of_wave(e.right[i])), 1.0))
+    }
+    e.master.run(mut e.left, mut e.right)
+    for i in 0..STEP {
+        e.top_l = std.f32.max(e.top_l, size_of_wave(e.left[i]))
+        e.top_r = std.f32.max(e.top_r, size_of_wave(e.right[i]))
+    }
+}
+
+/// Effects, volume and pan of one track, into the mix, the room and the echo.
+fn Engine.mix_track(mut e: Engine, tr: u64) {
+    // A silent track costs nothing once its effects have rung out.
+    if e.full[tr] <= 0.0 { return }
+    let l = tr * 64
+    for i in 0..STEP { e.mono[i] = e.bus[l + i]; e.side[i] = e.bus[l + 32 + i]; e.bus[l + i] = 0.0; e.bus[l + 32 + i] = 0.0 }
+    e.strips[tr].run(mut e.mono, mut e.side)
+    let t = e.tracks[tr]
+    let vol = t.vol * e.ride[tr]
+    let pan = std.f32.clamp(t.pan + e.lean[tr], -1.0, 1.0)
+    let gl = vol * std.f32.min(1.0 - pan, 1.0)
+    let gr = vol * std.f32.min(1.0 + pan, 1.0)
+    let room = e.share[tr] * 0.5 * vol
+    let echo = e.strips[tr].knob[ECHO] * 0.35 * vol
+    let top: f32 = 0.0
+    for i in 0..STEP {
+        let a = e.mono[i]
+        let b = e.side[i]
+        top = std.f32.max(top, std.f32.max(size_of_wave(a), size_of_wave(b)))
+        e.left[i] += a * gl
+        e.right[i] += b * gr
+        e.send[i] += (a + b) * room
+        e.late_send[i] += (a + b) * echo
+    }
+    e.levels[tr] = std.f32.max(e.levels[tr], top * vol)
+    e.full[tr] = std.f32.max(e.full[tr] - 0.005, 0.0)
+}
+
+fn Engine.fill(mut e: Engine, mut l: [f32], mut r: [f32], pool: [f32], pcm: [i16]) {
+    let n = std.num.min(l.len(), r.len()) / STEP
+    for b in 0..n {
+        e.step(pool, pcm)
+        for i in 0..STEP {
+            l[b * STEP + i] = e.left[i]
+            r[b * STEP + i] = e.right[i]
+        }
+    }
+}
+
+/// Fills both channels; lengths must be a multiple of 32.
+@export("sw_render")
+pub fn sw_render(mut e: Engine, mut l: [f32], mut r: [f32]) {
+    let none: [f32; 1] = [0.0]
+    let silent: [i16; 1] = [0]
+    e.fill(mut l, mut r, none, silent)
+}
+
+/// The same with microphone recordings, which `sw_clips` places in the song.
+@export("sw_render_mix")
+pub fn sw_render_mix(mut e: Engine, mut l: [f32], mut r: [f32], pool: [f32]) {
+    let silent: [i16; 1] = [0]
+    e.fill(mut l, mut r, pool, silent)
+}

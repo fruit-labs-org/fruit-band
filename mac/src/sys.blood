@@ -1,0 +1,126 @@
+/// Everything the app asks of macOS (mac/shell.m) and of the sound engine's catalogue.
+namespace studio
+
+@repr(C) @derive(Copy)
+pub struct Ev { kind: u32, a: u32, b: u32, c: u32, x: f32, y: f32, z: f32, w: f32 }
+
+pub const DOWN: u32 = 1
+pub const MOVE: u32 = 2
+pub const UP: u32 = 3
+pub const WHEEL: u32 = 5
+pub const KEY: u32 = 6
+pub const KEYUP: u32 = 7
+pub const SIZE: u32 = 8
+pub const MENU: u32 = 9
+pub const POPUP: u32 = 10
+pub const MIDI: u32 = 11
+pub const FIELD: u32 = 12
+pub const BLUR: u32 = 13
+pub const PRESS: u32 = 14
+pub const ADJUST: u32 = 15
+pub const OPEN: u32 = 16
+pub const DIALOG: u32 = 17
+pub const MODS: u32 = 18
+pub const ENGINE: u32 = 19
+pub const QUIT: u32 = 20
+pub const THEME: u32 = 21
+pub const PINCH: u32 = 22
+pub const FIELD_END: u32 = 23
+pub const DEVICES: u32 = 24
+pub const AGENT: u32 = 25
+
+@repr(C) @derive(Copy)
+pub struct Cmd { op: u32, color: u32, x: f32, y: f32, w: f32, h: f32, r: f32, p: f32, t0: u32, t1: u32 }
+
+@repr(C) @derive(Copy)
+pub struct Acc { id: u32, role: u32, on: u32, t0: u32, t1: u32, v0: u32, v1: u32, x: f32, y: f32, w: f32, h: f32 }
+
+pub extern service Sh {
+    fn next(mut e: Ev, ms: u32) -> u32 = "sh_next";
+    fn text(mut out: [u8]) -> u32 = "sh_text";
+    fn now() -> f64 = "sh_now";
+    fn send(op: u32, a: u32, b: u32, c: u32, d: u32, x: f32, y: f32, z: f32) = "sh_send";
+    fn notes(w: [u32]) = "sh_notes";
+    fn clips(w: [u32]) = "sh_clips";
+    fn curves(w: [u32]) = "sh_curves";
+    fn real(inst: u32) -> u32 = "sh_real";
+    fn device(mut out: [u8]) -> u32 = "sh_device";
+    fn date(mut out: [u8]) -> u32 = "sh_date";
+    fn folder(mut out: [u8]) -> u32 = "sh_folder";
+    fn program(mut out: [u8]) -> u32 = "sh_program";
+    fn copy_text(s: [u8]) = "sh_copy";
+    fn open_url(s: [u8]) = "sh_open_url";
+    fn exists(path: [u8]) -> u32 = "sh_exists";
+    fn run(tag: u32, command: [u8]) = "sh_run";
+    fn agents(on: u32) -> u32 = "sh_agents";
+    fn agent_take(mut out: [u8]) -> u32 = "sh_agent_take";
+    fn agent_reply(s: [u8]) = "sh_agent_reply";
+    fn agent_call(s: [u8], mut out: [u8]) -> u32 = "sh_agent_call";
+    fn line_in(mut out: [u8]) -> u32 = "sh_line_in";
+    fn line_out(s: [u8]) = "sh_line_out";
+    fn read_notes(mut out: [u32]) -> u32 = "sh_read_notes";
+    fn status(mut out: [f32]) = "sh_status";
+    fn latency() -> f32 = "sh_latency";
+    fn engine_reset() = "sh_engine_reset";
+    fn mic_allowed() -> u32 = "sh_mic_allowed";
+    fn mic_ask() = "sh_mic_ask";
+    fn mic_start() -> u32 = "sh_mic_start";
+    fn mic_stop() = "sh_mic_stop";
+    fn mic_state(mut out: [f64]) = "sh_mic_state";
+    fn pool_used() -> u32 = "sh_pool_used";
+    fn pool_clear() = "sh_pool_clear";
+    fn pool_keep(path: [u8]) = "sh_pool_keep";
+    fn pool_save(path: [u8]) -> u32 = "sh_pool_save";
+    fn import_sound(path: [u8]) -> u32 = "sh_import";
+    fn bounce_open(frames: u32) = "sh_bounce_open";
+    fn bounce_do(op: u32, a: u32, b: u32, c: u32, d: u32, x: f32, y: f32, z: f32) = "sh_bounce_do";
+    fn bounce_words(clips: u32, w: [u32]) = "sh_bounce_words";
+    fn bounce_run(frames: u32) -> f32 = "sh_bounce_run";
+    fn bounce_save(path: [u8], least: u32, fade: u32) -> u32 = "sh_bounce_save";
+    fn midi_count() -> u32 = "sh_midi_count";
+    fn begin() = "sh_begin";
+    fn panel(id: u32, x: f32, y: f32, w: f32, h: f32, cmds: [Cmd], text: [u8]) = "sh_panel";
+    fn commit(acc: [Acc], text: [u8]) = "sh_commit";
+    fn field(id: u32, x: f32, y: f32, w: f32, h: f32, hint: [u8]) = "sh_field";
+    fn field_clear(id: u32) = "sh_field_clear";
+    fn field_focus(id: u32) = "sh_field_focus";
+    fn drag_window(clicks: u32) = "sh_drag_window";
+    fn cursor(kind: u32) = "sh_cursor";
+    fn title(name: [u8], path: [u8], edited: u32) = "sh_title";
+    fn theme(want: u32) -> u32 = "sh_theme";
+    fn menus(spec: [u8]) = "sh_menus";
+    fn popup(tag: u32, x: f32, y: f32, spec: [u8]) = "sh_popup";
+    fn open_dialog(tag: u32, kinds: [u8]) = "sh_open_dialog";
+    fn save_dialog(tag: u32, name: [u8], kinds: [u8]) = "sh_save_dialog";
+    fn ask(tag: u32, title: [u8], body: [u8], buttons: [u8], input: [u8]) = "sh_ask";
+    fn read(path: [u8], mut out: [u8]) -> u32 = "sh_read";
+    fn write(path: [u8], data: [u8]) -> u32 = "sh_write";
+    fn reveal(path: [u8]) = "sh_reveal";
+    fn recent(path: [u8]) = "sh_recent";
+    fn say(text: [u8]) = "sh_say";
+    fn log(text: [u8]) = "sh_log";
+    fn book(mut out: [u8]) -> u32 = "sw_book";
+    fn chord_name(classes: u32, bass: u32, mut out: [u8]) -> u32 = "sw_chord_name";
+}
+
+pub fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+/// The text that came with the last event.
+pub fn event_text() -> str needs { Sh } {
+    let room: Vec<u8> = Vec.filled<u8>(4096, 0)
+    let n = Sh.text(mut room).to_u64()
+    std.text.from_utf8_slice(room.view_of()[0..n]) ?? ""
+}
+
+pub fn read_file(path: str) -> str needs { Sh } {
+    let p = bytes(path)
+    let small: Vec<u8> = Vec.filled<u8>(1, 0)
+    let size = Sh.read(p, mut small).to_u64()
+    if size == 0 { return "" }
+    let room: Vec<u8> = Vec.filled<u8>(size, 0)
+    let n = std.num.min(Sh.read(p, mut room).to_u64(), size)
+    std.text.from_utf8_slice(room.view_of()[0..n]) ?? ""
+}
+
+pub fn write_file(path: str, text: str) -> bool needs { Sh } { Sh.write(bytes(path), bytes(text)) == 1 }
+pub fn popup(tag: u32, r: R, lines: str) needs { Sh } { Sh.popup(tag, r.x, r.y + r.h + 4.0, bytes(lines)) }

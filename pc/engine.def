@@ -1,0 +1,38 @@
+LIBRARY engine.dll
+EXPORTS
+    sw_beat
+    sw_bend
+    sw_book
+    sw_chord_name
+    sw_clips
+    sw_curves
+    sw_cycle
+    sw_do
+    sw_init
+    sw_levels
+    sw_loudness
+    sw_loudness_reset
+    sw_off
+    sw_on
+    sw_pcm
+    sw_pedal
+    sw_pieces
+    sw_play
+    sw_quiet
+    sw_read_notes
+    sw_real
+    sw_render
+    sw_render_bank
+    sw_render_mix
+    sw_seek
+    sw_send
+    sw_size
+    sw_song
+    sw_sound
+    sw_status
+    sw_track
+    sw_write_notes
+    sw_zones
+    swe_thread_enter = blood_thread_enter
+    swe_last_trap_code = blood_last_trap_code
+    swe_last_trap_msg = blood_last_trap_msg
