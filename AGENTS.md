@@ -6,7 +6,7 @@ The sound engine is written in Blood (https://blood-lang.org) and compiled to We
 ## Layout
 - `src/*.blood`: the engine. `patches.blood` (72 instruments as numbers), `drums.blood` (10 kits), `voice.blood` (struck, plucked, blown, drum), `engine.blood` (mixer, sequencer, recorder, exports), `verb.blood`, `catalog.blood` (names, scales, ragas, tunes, chord names, WAV samples), `loudness.blood` (generated).
 - `web/`: the page. Plain HTML, CSS and JS modules, no build step. `worklet.js` runs the engine on the audio thread.
-- `mac/`: Fruit Band, the Mac app (`mac/build.sh`, `install` for /Applications). `pc/`: its Windows and Linux shell (`DOCKER="docker --context NAME" pc/build.sh pack` makes the installers in `release/`).
+- `mac/`: Fruit Band, the Mac app for Apple silicon and Intel (`mac/build.sh`, `install` for /Applications, `quick` without Intel; `one-object.sh` is the Intel trick). `pc/`: its Windows and Linux shell (`DOCKER="docker --context NAME" pc/build.sh pack` makes the installers in `release/`).
 - `tools/`: Node scripts that measure and test the compiled engine.
 - `design/v2/`: working material for version 2 (new instruments, sound matching, logo). `PLAN.md` there is the full plan. Not served.
 

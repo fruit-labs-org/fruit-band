@@ -17,7 +17,7 @@ A music studio for Mac, Windows and Linux. Play 70 instruments from around the w
 
 Take the file for your computer from Releases.
 
-- **Mac** (Apple silicon, macOS 15 or newer): open the zip and move Fruit Band to Applications. It is not notarised by Apple yet, so the first time go to System Settings, Privacy & Security, and press Open Anyway.
+- **Mac** (Apple silicon or Intel, macOS 15 or newer): open the zip and move Fruit Band to Applications. It is not notarised by Apple yet, so the first time go to System Settings, Privacy & Security, and press Open Anyway.
 - **Windows** (10 or 11, 64-bit): open the setup. It is not signed yet, so press More info, then Run anyway, if Windows stops it.
 - **Linux** (Ubuntu 22.04, Debian 12 or newer): install the `.deb`, or unpack the `.tar.gz` and run `./install.sh`.
 
